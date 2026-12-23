@@ -1,0 +1,8 @@
+---
+// A page challenge: code blocks in the order of parts (default "html start sol check").
+// check runs in the page after the learner's script and returns a value to compare.
+const { ask, parts = 'html start sol check', height } = Astro.props;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const askHtml = esc(ask).replace(/`([^`]+)`/g, '<code>$1</code>');
+---
+<div class="dom-ch chal" data-parts={parts} data-height={height} data-ask-html={askHtml}><p class="ch-ask" set:html={askHtml} /><div class="ch-code"><slot /></div></div>

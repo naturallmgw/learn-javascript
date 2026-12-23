@@ -1,0 +1,6 @@
+---
+// A page lab: code blocks for the page's HTML and JavaScript (and CSS if parts says so), in
+// the order of parts (default "html js"). height sets the preview frame's height in pixels.
+const { title = 'Try it', parts = 'html js', height } = Astro.props;
+---
+<div class="dom-lab lab" data-title={title} data-parts={parts} data-height={height}><slot /></div>

@@ -1,0 +1,244 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "What JavaScript is"
+track: a
+module: a1
+meta: "about 35 minutes · where JavaScript runs · the console · a script in a page · statements and comments · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript is the language of the web: every browser runs it, and with Node.js it runs on servers, phones and desktops too. In this first stop you'll learn where it runs, write your first lines in a console, put a script into a real page, and learn how this course's labs work."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a1-hosts" wide caption="A JavaScript <b>engine</b> runs the language itself. The <b>host</b> around it, a browser or Node.js or an app, gives it its powers: changing a web page, reading files, talking to the network." />
+
+JavaScript started in 1995 as a small language for making web pages react to clicks. Today it is one of the most used programming languages in the world. You'll meet it in three main places:
+
+1. **In the browser.** Every web browser (Chrome, Firefox, Safari, Edge) has a JavaScript engine built in. Scripts in a page can change the page, react to the user and fetch data.
+2. **On servers and computers, with Node.js.** Node takes the engine out of the browser and adds files, networking and processes, so you can write web servers and tools.
+3. **In apps.** Desktop apps such as Visual Studio Code and Discord are built with web technology, and frameworks like React Native build phone apps in JavaScript.
+
+The language itself is the same everywhere. Its official name is **ECMAScript**, and a new edition comes out every June (ES2024, ES2025 and so on). "ES6" is the old name for the big 2015 edition, when JavaScript got `let`, `const`, classes, modules and arrow functions. This course teaches modern JavaScript and points out older styles you'll still see in other people's code.
+
+<Callout kind="note" title="Java is not JavaScript">
+The names are a 1990s marketing accident. Java is a different language with different rules. If you search for help, always write "JavaScript".
+</Callout>
+
+## Your first line
+
+Here is a complete JavaScript program:
+
+```js
+console.log("Hello, world!");
+```
+
+`console.log` prints whatever you give it to the **console**, a text window for messages from your code. The text in quotes is a **string**, a piece of text. The semicolon ends the statement.
+
+Every lab in this course has a code editor and a console under it. The code has already run once when the page loaded. Change the text in quotes and press **Run** (or <kbd>Ctrl</kbd> + <kbd>Enter</kbd>):
+
+<Js title="Your first program">
+
+```js
+console.log("Hello, world!");
+console.log("I am learning JavaScript.");
+console.log(2 + 3);
+console.log("2 + 3");
+```
+
+</Js>
+
+Look closely at the last two lines. `2 + 3` without quotes is a calculation, so you see `5`. With quotes it is just text, printed exactly as written.
+
+`console.log` can take several values at once, separated by commas. It prints them with spaces between:
+
+<Js title="Several values at once">
+
+```js
+console.log("Minutes in a day:", 24 * 60);
+console.log("Seconds in a week:", 7 * 24 * 60 * 60);
+console.log("Is 10 bigger than 3?", 10 > 3);
+```
+
+</Js>
+
+## Statements, lines and comments
+
+A program is a list of **statements** that run from top to bottom, one after another. Most statements end with a semicolon. JavaScript can usually add missing semicolons for you (this is called automatic semicolon insertion), but the rules have a few surprises, so this course always writes them.
+
+A **comment** is a note for people. The engine skips it.
+
+```js
+// A line comment starts with two slashes and runs to the end of the line.
+console.log("this runs"); // a comment can follow code
+
+/* A block comment can
+   cover several lines. */
+// console.log("this does not run, it is commented out");
+```
+
+Comments are also handy for switching a line off while you test something. In most editors <kbd>Ctrl</kbd> + <kbd>/</kbd> comments or uncomments the current line.
+
+JavaScript is **case-sensitive**: `console.log` works, `Console.Log` does not. Spaces and blank lines between statements don't matter to the engine, so use them to make code easy to read.
+
+## When something goes wrong
+
+Mistakes are normal, and the error messages are there to help you. Run this lab:
+
+<Js title="Reading an error" expect="error">
+
+```js
+console.log("This line runs.");
+console.lgo("Oops, a typo.");
+console.log("This line never runs.");
+```
+
+</Js>
+
+The console says `TypeError: console.lgo is not a function` and gives the line number. The program stops at the first error, so the third line never runs. Fix the typo to `log` and run again.
+
+There are three questions to ask about every error message:
+
+1. **What kind of error?** `SyntaxError` means the code can't even be read (a missing bracket or quote). `ReferenceError` means you used a name that doesn't exist. `TypeError` means you used a value in a way it doesn't support, such as calling something that isn't a function.
+2. **Where?** The line number points at the line, or near it.
+3. **What exactly?** The message names the thing that went wrong, here `console.lgo`.
+
+## JavaScript in a web page
+
+In a browser, JavaScript lives in a `<script>` element in an HTML page. The script can find parts of the page and change them. This lab is a real little page: the **HTML** tab holds the page, the **JavaScript** tab holds the script. Run it, then change the message in the script.
+
+<Dom title="A script in a page" height="170">
+
+```html
+<h1 id="title">Welcome</h1>
+<p>This text was written in HTML.</p>
+<button id="btn">Click me</button>
+```
+
+```js
+const title = document.querySelector("#title");
+title.textContent = "Hello from JavaScript!";
+
+const button = document.querySelector("#btn");
+button.addEventListener("click", () => {
+  console.log("The button was clicked");
+  button.textContent = "Thanks!";
+});
+```
+
+</Dom>
+
+You don't need to understand every word yet. `document.querySelector` finds an element in the page, `textContent` changes its text, and `addEventListener` runs some code when the button is clicked. The Orange line teaches all of this properly.
+
+In a real page file the script goes at the end of the body, or in the head with `defer`, so that the page exists before the script looks for it:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>My first page</title>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <h1 id="title">Welcome</h1>
+  </body>
+</html>
+```
+
+## The console in your own browser
+
+Every desktop browser has developer tools with a console of its own. Open them with <kbd>F12</kbd>, or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd> (<kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>J</kbd> on a Mac), then pick the **Console** tab. Type `2 + 2` and press <kbd>Enter</kbd>. The console is a quick calculator and a place to try ideas on any page.
+
+<Callout kind="tip" title="What you need for this course">
+Nothing to install for the first lines: every lab runs right here. When you start bigger projects (from the Purple line on) you'll want a code editor such as <a href="https://code.visualstudio.com/">Visual Studio Code</a> and <a href="https://nodejs.org/">Node.js</a>. The Brown line shows how to install Node.
+</Callout>
+
+## Challenges
+
+Each challenge has a check that runs after your code. Press **Run and check**. If you get stuck, **Show an answer** fills in one possible answer.
+
+<JsCh ask="Log the text `Hello, JavaScript!` exactly, with the capital letters and the exclamation mark.">
+
+```js
+console.log("hello javascript");
+```
+
+```js
+console.log("Hello, JavaScript!");
+```
+
+```js
+return __logs;
+```
+
+</JsCh>
+
+How does the check know what you logged? Everything your code logs is kept in a list called `__logs`, and the check compares that list with the answer's.
+
+<JsCh ask="Put the number of hours in a 7-day week into a box called `hours`. Replace the 0 with a calculation using `*` (don't type the answer yourself).">
+
+```js
+const hours = 0;
+console.log(hours);
+```
+
+```js
+const hours = 7 * 24;
+console.log(hours);
+```
+
+```js
+return hours;
+```
+
+</JsCh>
+
+<JsCh ask="This code has two typos and stops with an error. Fix them so it logs `Ready`, `Set` and `Go`, one per line.">
+
+```js
+console.log("Ready");
+consol.log("Set");
+const word = "Go";
+console.log(wrod);
+```
+
+```js
+console.log("Ready");
+console.log("Set");
+const word = "Go";
+console.log(word);
+```
+
+```js
+return __logs;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where does JavaScript run?", ["Only in web browsers", "In browsers, and with Node.js on servers and computers, and inside many apps", "Only on servers", "Only on phones"], 1, "The same language runs in every browser, in Node.js, and in apps built with web technology."],
+  ["What does `console.log(\"5 + 5\")` print?", ["10", "5 + 5", "\"10\"", "An error"], 1, "The quotes make it a string, so it is printed exactly as written."],
+  ["What is ECMAScript?", ["A different language from JavaScript", "The official name of the standard that defines JavaScript", "A browser", "A JavaScript library"], 1, "A new edition of the ECMAScript standard comes out every year."],
+  ["Your program stops with `ReferenceError: totl is not defined`. What is the most likely cause?", ["A missing semicolon", "A typo in a name, such as totl instead of total", "The browser is too old", "A number that is too big"], 1, "A ReferenceError means you used a name that doesn't exist. Typos are the usual reason."],
+  ["Which of these is a comment?", ["`# note`", "`<!-- note -->` inside a script", "`// note`", "`** note`"], 2, "JavaScript comments use `//` for one line and `/* ... */` for several lines."],
+]} />
+
+## Exercises
+
+These are for you to do on your own, in a lab above or in your browser's console.
+
+### 1. About you
+Write a program that logs three lines: your name, the city you live in, and your favourite food. Then add a fourth line that logs your age in months, worked out with `*`.
+
+### 2. Break it on purpose
+Take the first lab and make three different mistakes, one at a time: remove a closing quote, misspell `console`, and remove a closing bracket. Run each one and write down which kind of error you get (`SyntaxError`, `ReferenceError` or `TypeError`) and what the message says. Learning what each error looks like now will save you hours later.
+
+### 3. Your own page
+On your computer, make a folder with two files. In `index.html` write a page with a heading that has `id="title"` and a `<script src="app.js" defer></script>` in the head. In `app.js` change the heading's text with `document.querySelector("#title").textContent = "..."` and log a message. Open `index.html` in your browser, then open the console with <kbd>F12</kbd> to see your message.

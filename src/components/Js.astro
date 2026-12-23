@@ -1,0 +1,7 @@
+---
+// A console lab. Write the starting code as a ```js block inside it:
+//   <Js title="Try it">  (blank line, code block, blank line)  </Js>
+// mode="sloppy" runs without strict mode; auto="no" waits for Run.
+const { title = "Try it", mode, auto } = Astro.props; // expect="error" tells tools/check.mjs the error is on purpose
+---
+<div class="js-lab lab" data-title={title} data-mode={mode} data-auto={auto}><slot /></div>

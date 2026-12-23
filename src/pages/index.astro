@@ -1,0 +1,142 @@
+---
+import Base from '../layouts/Base.astro';
+import { T, ALL, LEVELS, label, byId } from '../data/curriculum.js';
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const lessons = ALL.filter((m) => m.lesson);
+const paths = [
+  { name: 'Front-end developer', c: 'var(--d)', p: 'Build interactive web pages and apps that people enjoy using.', ids: ['a1','a2','a5','a6','a7','a8','a9','a10','b4','b5','c3','c4','c6','d2','d4','d5','e1','r2'] },
+  { name: 'Back-end developer', c: 'var(--n)', p: 'Write servers and APIs in Node.js, store data and keep it safe.', ids: ['a8','a10','b2','b8','b9','c3','c4','c5','e1','e2','e5','n1','n4','n5','n6','n7','t2','x4'] },
+  { name: 'Game maker', c: 'var(--x)', p: 'Draw on a canvas, run a game loop and ship a browser game.', ids: ['a7','a8','a9','a10','b4','b8','c1','d4','d6','d9','d11','f5','x2'] },
+  { name: 'Under the hood', c: 'var(--f)', p: 'For the curious: how JavaScript really works, down to the engine.', ids: ['b1','b2','b3','b7','b11','c1','c3','f3','f5','f6','x6'] },
+];
+const levelText = { b: 'Beginner', i: 'Intermediate', a: 'Advanced' };
+// the overview map: one row per line, stations evenly spaced
+const W = 1000, rowH = 44, left = 150;
+const mapH = T.length * rowH + 16;
+const find = (t, m) => [label(m[0]), m[1], m[3], m[4], t.name, t.line, levelText[m[2]]].join(' ').toLowerCase();
+---
+<Base title="The Loop · Learn JavaScript, line by line">
+<section class="hero"><div class="wrap">
+  <div>
+    <p class="kicker">JavaScript · the DOM · async · TypeScript · Node.js</p>
+    <h1>Learn JavaScript, <em>one station at a time.</em></h1>
+    <p class="sub">A complete JavaScript course drawn as a transit map. Start on the Red line with your first line of code, then ride out to async code, the browser, TypeScript, Node.js and frameworks. Every lesson has code you can run and change right here in your browser.</p>
+    <div class="cta">
+      <a class="btn pri" href={`${base}lessons/what-javascript-is/`}>Start at station R1</a>
+      <a class="btn" href="#map">See the whole map</a>
+    </div>
+  </div>
+  <figure class="loopfig" aria-label="The event loop drawn as a circle line: run your code, run the microtasks, let the page draw, take the next task, and around again.">
+    <svg id="loopsvg" viewBox="0 0 360 360" role="img" aria-hidden="true">
+      <circle cx="180" cy="180" r="128" fill="none" stroke="var(--x)" stroke-width="16"/>
+      <circle cx="180" cy="180" r="128" fill="none" stroke="var(--bg)" stroke-width="2" stroke-dasharray="2 14" opacity=".55"/>
+      <g class="train"><rect x="-17" y="-9" width="34" height="18" rx="9" fill="var(--ink)"/><circle cx="9" cy="0" r="3.5" fill="var(--x)"/></g>
+      <g class="stop s1"><circle cx="180" cy="52" r="15" fill="var(--bg)" stroke="var(--a)" stroke-width="7"/><text x="180" y="22" text-anchor="middle">Run your code</text></g>
+      <g class="stop s2"><circle cx="308" cy="180" r="15" fill="var(--bg)" stroke="var(--c)" stroke-width="7"/><text x="300" y="222" text-anchor="middle">Microtasks</text></g>
+      <g class="stop s3"><circle cx="180" cy="308" r="15" fill="var(--bg)" stroke="var(--b)" stroke-width="7"/><text x="180" y="350" text-anchor="middle">Draw the page</text></g>
+      <g class="stop s4"><circle cx="52" cy="180" r="15" fill="var(--bg)" stroke="var(--d)" stroke-width="7"/><text x="62" y="150" text-anchor="middle">Next task</text></g>
+      <text x="180" y="172" text-anchor="middle" class="big">The Loop</text>
+      <text x="180" y="198" text-anchor="middle" class="small">how JavaScript runs,</text>
+      <text x="180" y="216" text-anchor="middle" class="small">around and around</text>
+    </svg>
+  </figure>
+</div></section>
+
+<div class="wrap stats">
+  <div><b>{T.length}</b><span>lines</span></div>
+  <div><b>{ALL.length}</b><span>stations</span></div>
+  <div><b>{lessons.length}</b><span>{lessons.length === ALL.length ? 'full lessons, one per station' : 'full lessons so far'}</span></div>
+  <div><b id="allprog">0</b><span>stations you've visited</span></div>
+</div>
+
+<section class="sec"><div class="wrap">
+  <p class="eyebrow">How it works</p>
+  <h2>Read it. Run it. Change it.</h2>
+  <div class="how">
+    <div><h3><span class="n">1</span> Pick a station</h3><p>Each station is one topic with what it covers and what you'll build. Lines go from Beginner to Advanced, and the Red line is where everyone starts.</p></div>
+    <div><h3><span class="n">2</span> Run the code</h3><p>Lessons are full of labs: console labs for the language, and live pages for the DOM. Change the code and press Run. Challenges check your answer for you.</p></div>
+    <div><h3><span class="n">3</span> Mark it visited</h3><p>Finish the quiz and the exercises, then mark the station visited. The map fills in as you go, and your browser remembers it.</p></div>
+  </div>
+</div></section>
+
+<section class="sec"><div class="wrap">
+  <p class="eyebrow">Not sure where to go?</p>
+  <h2>Four routes through the map</h2>
+  <p class="lead">Ride the Red line first whatever your goal. After that, follow a route or just pick a line.</p>
+  <div class="paths">
+    {paths.map((p) => (
+      <div class="path" style={`--pc:${p.c}`}>
+        <h3>{p.name}</h3>
+        <p>{p.p}</p>
+        <ol>{p.ids.map((id) => <li><a href={`#st-${id}`} title={byId[id].title} style={`--lc:var(--${byId[id].track})`}>{label(id)}</a></li>)}</ol>
+      </div>
+    ))}
+  </div>
+</div></section>
+
+<section class="sec" id="map"><div class="wrap">
+  <p class="eyebrow">The map</p>
+  <h2>{T.length} lines, {ALL.length} stations</h2>
+  <p class="lead">Each dot is a station. A filled dot is one you've visited; a hollow ring has no lesson yet. Tap a dot to jump to the station.</p>
+  <div class="mapbox">
+    <svg class="netmap" viewBox={`0 0 ${W} ${mapH}`} role="img" aria-label="Map of every line and station">
+      {T.map((t, r) => {
+        const y = 24 + r * rowH;
+        const n = t.mods.length;
+        const gap = Math.min(52, (W - left - 30) / Math.max(1, n - 1));
+        return (
+          <g class="mline" style={`--lc:var(--${t.id})`}>
+            <a href={`#line-${t.id}`}><rect x="4" y={y - 13} width="26" height="26" rx="13" fill="var(--lc)" /><text x="17" y={y + 5} text-anchor="middle" class="code">{t.code}</text><text x="40" y={y + 5} class="lname">{t.short}</text></a>
+            <line x1={left} y1={y} x2={left + gap * (n - 1)} y2={y} stroke="var(--lc)" stroke-width="9" stroke-linecap="round" />
+            {t.mods.map((m, i) => {
+              const ok = ALL.find((a) => a.id === m[0]).lesson;
+              return <a href={`#st-${m[0]}`}><title>{`${label(m[0])} ${m[1]}${ok ? '' : ' (lesson coming)'}`}</title><circle class={`sdot${ok ? '' : ' soon'}`} data-st={m[0]} cx={left + gap * i} cy={y} r="8" /></a>;
+            })}
+          </g>
+        );
+      })}
+    </svg>
+  </div>
+</div></section>
+
+<section class="sec"><div class="wrap">
+  <div class="findbar">
+    <label for="find">Find a station</label>
+    <input id="find" type="search" placeholder="Try closures, fetch, canvas, React…" autocomplete="off">
+    <span id="findn" aria-live="polite"></span>
+    <span class="tools"><button type="button" id="openall">Open all lines</button><button type="button" id="closeall">Close all</button></span>
+  </div>
+  <div class="routes">
+    {T.map((t, ti) => (
+      <details class="line" id={`line-${t.id}`} open={ti === 0} style={`--lc:var(--${t.id})`}>
+        <summary>
+          <span class="roundel" aria-hidden="true">{t.code}</span>
+          <span class="lt"><span class="ln">{t.line}: {t.name}</span><span class="lc">{t.mods.length} stations</span></span>
+          <span class="lineprog" data-t={t.id} data-ids={t.mods.map((m) => m[0]).join(' ')}><span class="pt">0 of {t.mods.length} visited</span><span class="bar"><i></i></span></span>
+        </summary>
+        <p class="lblurb">{t.blurb}</p>
+        <ol class="rail">
+          {t.mods.map((m) => {
+            const id = m[0]; const ok = byId[id].lesson;
+            return (
+              <li class={`stn${ok ? ' ready' : ''}`} id={`st-${id}`} data-st={id} data-find={find(t, m)}>
+                <span class="sdot2" aria-hidden="true"></span>
+                <div class="sbody">
+                  <p class="shead"><span class="scode">{label(id)}</span><span class={`lv lv-${m[2]}`}>{LEVELS[m[2]][0]}</span>{!ok && <span class="soon">lesson coming</span>}</p>
+                  <h3>{ok ? <a href={`${base}lessons/${ok}/`}>{m[1]}</a> : m[1]}</h3>
+                  <p class="stop">{m[3]}</p>
+                  <p class="build"><b>You'll build:</b> {m[4]}</p>
+                  <p class="sact">
+                    {ok && <a class="btn sm pri" href={`${base}lessons/${ok}/`}>Open the lesson</a>}
+                    <button class="done sm" type="button" data-m={id} aria-pressed="false">Mark visited</button>
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </details>
+    ))}
+  </div>
+</div></section>
+</Base>

@@ -1,0 +1,49 @@
+---
+// Layout for every lesson. Each lesson is an .mdx file in src/pages/lessons/ whose frontmatter
+// sets: title, track (line id), module (station id), meta, lede.
+import Base from './Base.astro';
+import { T, LEVELS, ALL, label } from '../data/curriculum.js';
+const { frontmatter: f } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const ready = ALL.filter((m) => m.lesson);
+const at = ready.findIndex((m) => m.id === f.module);
+const prev = at > 0 ? ready[at - 1] : null;
+const nxt = at >= 0 && at < ready.length - 1 ? ready[at + 1] : null;
+const line = T.find((t) => t.id === f.track);
+const mod = line.mods.find((m) => m[0] === f.module);
+const [lvName] = LEVELS[mod[2]];
+const stops = line.mods.map((m) => ALL.find((a) => a.id === m[0]));
+---
+<Base title={`${f.title} · The Loop`} description={f.lede}>
+  <article class={`lesson ln-${f.track}`} style={`--lc:var(--${f.track})`}>
+    <div class="lhead"><div class="wrap">
+      <a class="back" href={`${base}#st-${f.module}`}>← {line.line}: {line.name}</a>
+      <div class="sign">
+        <span class="roundel" aria-hidden="true">{label(f.module)}</span>
+        <div>
+          <p class="sline">{line.line} · station {f.module.slice(1)} of {line.mods.length} · <span class={`lv lv-${mod[2]}`}>{lvName}</span></p>
+          <h1>{f.title}</h1>
+        </div>
+      </div>
+      <ol class="strip" aria-label={`Stations on the ${line.line}`}>
+        {stops.map((s) => (
+          <li class={s.id === f.module ? 'here' : ''} data-st={s.id}>
+            {s.lesson && s.id !== f.module ? <a href={`${base}lessons/${s.lesson}/`} title={`${label(s.id)} ${s.title}`}><span class="dot"></span><span class="sn">{label(s.id)}</span></a>
+              : <span title={`${label(s.id)} ${s.title}${s.lesson ? '' : ' (lesson coming)'}`} aria-current={s.id === f.module ? 'page' : undefined}><span class="dot"></span><span class="sn">{label(s.id)}</span></span>}
+          </li>
+        ))}
+      </ol>
+      <p class="meta">{f.meta.split(' · ').map((m) => <span>{m}</span>)}</p>
+      <p class="lede">{f.lede}</p>
+    </div></div>
+    <div class="wrap lbody">
+      <div class="prose"><slot /></div>
+      <div class="lfoot">
+        <button class="done big" type="button" data-m={f.module} data-off="Mark this station visited" data-on="Station visited ✓" aria-pressed="false">Mark this station visited</button>
+        {nxt && <a class="btn pri" href={`${base}lessons/${nxt.lesson}/`}>Next: {label(nxt.id)} · {nxt.title} <span aria-hidden="true">→</span></a>}
+        {prev && <a class="btn" href={`${base}lessons/${prev.lesson}/`}><span aria-hidden="true">←</span> {label(prev.id)} · {prev.title}</a>}
+        <a class="btn" href={`${base}#line-${f.track}`}>Back to the map</a>
+      </div>
+    </div>
+  </article>
+</Base>

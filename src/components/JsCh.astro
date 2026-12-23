@@ -1,0 +1,9 @@
+---
+// An auto-checked challenge. Inside it, code blocks in this order (or as parts="..." says):
+// start (the learner's starting code), sol (an answer), check (a function body whose return
+// value must match the answer's). Optional setup runs before both.
+const { ask, parts = 'start sol check' } = Astro.props;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const askHtml = esc(ask).replace(/`([^`]+)`/g, '<code>$1</code>');
+---
+<div class="js-ch chal" data-parts={parts} data-ask-html={askHtml}><p class="ch-ask" set:html={askHtml} /><div class="ch-code"><slot /></div></div>

@@ -1,0 +1,146 @@
+// Checks every lesson. Usage: node tools/check.mjs [slug ...]   (-v prints lab output)
+// - frontmatter, sections, figure, quiz and exercises are present; figures exist
+// - every console lab runs without an uncaught error (labs marked expect="error" must error)
+// - every challenge: the answer passes, gives a non-empty result, and the starting code does not pass
+// - page labs and page challenges run in jsdom the same way
+// Console code runs in a Node worker thread with the same runtime as the site's Web Worker.
+// jsdom and typescript are loaded from JSTOOLS (default /tmp/jstools/node_modules).
+import fs from 'node:fs';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { createRequire } from 'node:module';
+import { RUNTIME } from '../src/scripts/runtime.js';
+import { page } from '../src/scripts/page.js';
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const root = path.resolve(here, '..');
+const req = createRequire(path.join(process.env.JSTOOLS || '/tmp/jstools/node_modules', 'x.js'));
+let JSDOM = null;
+try { ({ JSDOM } = req('jsdom')); } catch (e) { console.log('(jsdom not found: page labs are not run)'); }
+
+const SHIM = `
+const { parentPort } = require('node:worker_threads');
+globalThis.self = globalThis;
+globalThis.postMessage = (m) => parentPort.postMessage(m);
+const handlers = [];
+globalThis.addEventListener = (ev, fn) => { if (ev === 'unhandledrejection') handlers.push(fn); };
+process.on('unhandledRejection', (reason) => handlers.forEach((fn) => fn({ reason, preventDefault() {} })));
+`;
+function runJs(code, { check, sloppy, limit = 8000 } = {}) {
+  return new Promise((resolve) => {
+    const w = new Worker(SHIM + RUNTIME + '\nparentPort.on("message", (d) => onmessage({ data: d }));', { eval: true });
+    const out = [];
+    const t = setTimeout(() => { w.terminate(); resolve({ out, err: 'timed out', stopped: true }); }, limit);
+    w.on('message', (d) => { if (d.t === 'out') out.push(d); else { clearTimeout(t); w.terminate(); resolve({ ...d, out }); } });
+    w.on('error', (e) => { clearTimeout(t); w.terminate(); out.push({ k: 'error', s: String(e) }); resolve({ out, err: String(e) }); });
+    w.postMessage({ code, check, sloppy });
+  });
+}
+
+function runPage(parts, limit = 6000) {
+  return new Promise((resolve) => {
+    if (!JSDOM) return resolve({ out: [], skipped: true });
+    const out = [];
+    let dom;
+    const t = setTimeout(() => { try { dom.window.close(); } catch (e) {} resolve({ out, err: parts.check ? 'no result (timed out)' : null }); }, parts.check ? limit : 700);
+    const html = page({ ...parts, id: 'x' });
+    dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url: 'https://example.org/', beforeParse(w) {
+      w.addEventListener('message', (e) => {
+        const d = e.data; if (!d || !d.__lab) return;
+        if (d.done) { clearTimeout(t); setTimeout(() => { try { dom.window.close(); } catch (x) {} }, 0); resolve({ ...d, out }); }
+        else out.push(d);
+      });
+      w.HTMLCanvasElement.prototype.getContext = function () { return null; };
+      w.scrollTo = () => {};
+      w.matchMedia = w.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    } });
+    dom.virtualConsole.on('jsdomError', (e) => out.push({ k: 'error', s: 'jsdom: ' + (e.message || e) }));
+  });
+}
+
+const attrs = (s) => { const o = {}; for (const m of s.matchAll(/(\w+)=(?:"([^"]*)"|\{([^}]*)\})/g)) o[m[1]] = m[2] ?? m[3]; for (const m of s.matchAll(/\s(\w+)(?=\s|$)/g)) if (!(m[1] in o)) o[m[1]] = true; return o; };
+const fences = (s) => [...s.matchAll(/```[\w-]*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+const blocksOf = (src, tag) => [...src.matchAll(new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ a: attrs(m[1]), code: fences(m[2]), line: src.slice(0, m.index).split('\n').length }));
+
+const only = process.argv.slice(2).filter((a) => !a.startsWith('-'));
+const verbose = process.argv.includes('-v');
+const dir = path.join(root, 'src/pages/lessons');
+const figs = new Set(fs.readdirSync(path.join(root, 'src/figs')).map((f) => f.replace('.svg', '')));
+const cur = fs.readFileSync(path.join(root, 'src/data/curriculum.js'), 'utf8');
+let bad = 0, labs = 0, chs = 0, files = 0;
+const show = (r) => r.out.map((o) => (o.k === 'error' ? '  ✕ ' : '  › ') + o.s).join('\n');
+
+for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
+  const slug = f.replace('.mdx', '');
+  if (only.length && !only.includes(slug)) continue;
+  files++;
+  const src = fs.readFileSync(path.join(dir, f), 'utf8');
+  const err = (m) => { bad++; console.log(`✗ ${slug}: ${m}`); };
+  const fm = /^---\n([\s\S]*?)\n---/.exec(src);
+  if (!fm) { err('no frontmatter'); continue; }
+  for (const k of ['title', 'track', 'module', 'meta', 'lede']) if (!new RegExp(`^${k}: `, 'm').test(fm[1])) err(`frontmatter has no ${k}`);
+  const mod = /^module: (\w+)/m.exec(fm[1]);
+  if (mod && !new RegExp(`\\['${mod[1]}',[^\\n]*'${slug}'\\]`).test(cur)) err(`curriculum row for ${mod[1]} doesn't name ${slug}`);
+  for (const h of ['## The picture', '## Challenges', '## Check yourself', '## Exercises']) if (!src.includes(h)) err(`missing section ${h}`);
+  for (const m of src.matchAll(/<Fig name="([^"]+)"/g)) if (!figs.has(m[1])) err(`figure ${m[1]} not drawn`);
+  if (!/<Fig /.test(src)) err('no figure');
+  const quiz = /<Quiz q=\{\[([\s\S]*?)\]\} \/>/.exec(src);
+  if (!quiz) err('no quiz'); else {
+    try { const q = new Function('return [' + quiz[1] + ']')(); for (const x of q) if (x.length !== 4 || !Array.isArray(x[1]) || !(x[2] >= 0 && x[2] < x[1].length)) err('bad quiz item: ' + x[0]); if (q.length < 5) err('quiz has fewer than 5 questions'); }
+    catch (e) { err('quiz does not parse: ' + e.message); }
+  }
+  if ((src.match(/^### \d\. /gm) || []).length < 3) err('fewer than 3 exercises');
+  for (const m of src.matchAll(/<(Fig|Callout)\b[^>]*\\"/g)) err(`\\" inside a ${m[1]} attribute (breaks the build)`);
+  const nch = (src.match(/<(JsCh|DomCh|TsCh)\b/g) || []).length;
+  if (nch < 3) err(`only ${nch} challenges`);
+
+  for (const b of blocksOf(src, 'Js')) {
+    labs++;
+    if (b.a.nocheck) continue;
+    const r = await runJs(b.code[0] || '', { sloppy: b.a.mode === 'sloppy' });
+    const failed = r.err || r.out.some((o) => o.k === 'error' && /^Uncaught/.test(o.s));
+    if (b.a.expect === 'error') { if (!failed) err(`lab at line ${b.line} should show an error but didn't`); }
+    else if (failed) err(`lab at line ${b.line}: ${r.err || r.out.find((o) => o.k === 'error').s}`);
+    if (verbose) console.log(`-- ${slug}:${b.line}\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'JsCh')) {
+    chs++;
+    const names = (b.a.parts || 'start sol check').split(/\s+/);
+    const p = Object.fromEntries(names.map((n, i) => [n, b.code[i]]));
+    if (names.some((n) => p[n] === undefined)) { err(`challenge at line ${b.line} has ${b.code.length} code blocks, expected ${names.length}`); continue; }
+    if (!b.a.ask) err(`challenge at line ${b.line} has no ask`);
+    const pre = p.setup ? p.setup + '\n;\n' : '';
+    const want = await runJs(pre + p.sol, { check: p.check });
+    if (want.err) { err(`answer fails at line ${b.line}: ${want.err}\n${show(want)}`); continue; }
+    if (want.value === undefined || want.value === '[]' || want.value === 'undefined' || want.value === 'null') err(`empty answer at line ${b.line}: ${want.value}`);
+    const got = await runJs(pre + p.start, { check: p.check });
+    if (!got.err && got.value === want.value) err(`start already passes at line ${b.line}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} answer ${want.value}\n   start: ${got.err || got.value}`);
+  }
+  for (const b of blocksOf(src, 'Dom')) {
+    labs++;
+    if (b.a.nocheck || !JSDOM) continue;
+    const names = (b.a.parts || 'html js').split(/\s+/);
+    const p = Object.fromEntries(names.map((n, i) => [n, b.code[i] ?? '']));
+    const r = await runPage(p);
+    const e = r.out.find((o) => o.k === 'error' && /^(Uncaught|jsdom)/.test(o.s));
+    if (e) err(`page lab at line ${b.line}: ${e.s}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} (page)\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'DomCh')) {
+    chs++;
+    if (!JSDOM) continue;
+    const names = (b.a.parts || 'html start sol check').split(/\s+/);
+    const p = Object.fromEntries(names.map((n, i) => [n, b.code[i]]));
+    if (names.some((n) => p[n] === undefined)) { err(`page challenge at line ${b.line} has ${b.code.length} code blocks, expected ${names.length}`); continue; }
+    if (b.a.nocheck) continue;
+    const want = await runPage({ html: p.html || '', css: p.css || '', js: p.sol, check: p.check });
+    if (want.err || want.value === undefined) { err(`page answer fails at line ${b.line}: ${want.err}\n${show(want)}`); continue; }
+    if (['[]', 'undefined', 'null', '""'].includes(want.value)) err(`empty page answer at line ${b.line}: ${want.value}`);
+    const got = await runPage({ html: p.html || '', css: p.css || '', js: p.start, check: p.check });
+    if (!got.err && got.value === want.value) err(`page start already passes at line ${b.line}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} page answer ${want.value}\n   start: ${got.err || got.value}`);
+  }
+}
+console.log(`${files} lessons, ${labs} labs, ${chs} challenges checked, ${bad} problems`);
+process.exit(bad ? 1 : 0);

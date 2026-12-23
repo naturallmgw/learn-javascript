@@ -1,0 +1,5 @@
+---
+// <Quiz q={[['Question', ['a','b','c','d'], 1, 'Why b is right.'], ...]} />  `code` works in all text.
+const { q } = Astro.props;
+---
+<div class="quiz" data-json={JSON.stringify(q)}><noscript><p>The quiz needs JavaScript.</p></noscript></div>
