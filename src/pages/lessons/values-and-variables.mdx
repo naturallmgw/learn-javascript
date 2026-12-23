@@ -1,0 +1,261 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Values and variables"
+track: a
+module: a2
+meta: "about 40 minutes · let and const · naming · the eight types · typeof · null and undefined · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Programs work with values: numbers, pieces of text, true and false. Variables give those values names so you can keep them, change them and use them again. Learn let and const, how to name things well, the eight kinds of value JavaScript has, and how to ask a value what type it is."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a2-boxes" wide caption="Think of a variable as a labelled box. <code>let</code> makes a box whose contents you can swap later; <code>const</code> makes a box you fill once. The label is the variable's name, and what's inside is its value." />
+
+## Making a variable
+
+You **declare** a variable with `let` or `const`, give it a name, and usually put a value in it straight away with `=`:
+
+```js
+let score = 0;
+const playerName = "Ayesha";
+```
+
+Read `=` as "put the value on the right into the box on the left". It is called **assignment**, and it is not the "equals" from maths: `score = score + 1` makes perfect sense in JavaScript. It means "work out score plus one, then put that into score".
+
+<Js title="Boxes you can change">
+
+```js
+let score = 0;
+console.log("Start:", score);
+
+score = 10;
+console.log("After the first level:", score);
+
+score = score + 5;
+console.log("After a bonus:", score);
+
+score += 5;   // a shortcut for score = score + 5
+console.log("After another bonus:", score);
+```
+
+</Js>
+
+## let or const?
+
+- `const` makes a variable that can't be given a new value. Trying to do so is an error.
+- `let` makes a variable you can assign again later.
+
+Use `const` by default, and `let` only when you know the value will change, such as a counter or a running total. Then anyone reading your code knows at a glance which names stay fixed.
+
+<Js title="const means no reassigning" expect="error">
+
+```js
+const daysInWeek = 7;
+console.log(daysInWeek);
+
+let lives = 3;
+lives = lives - 1;   // fine: lives was made with let
+console.log("Lives left:", lives);
+
+daysInWeek = 8;      // not allowed
+console.log("never printed");
+```
+
+</Js>
+
+<Callout kind="note" title="What about var?">
+Older code uses <code>var</code> instead of <code>let</code>. It works, but it has odd rules about where the variable is visible, which the Blue line explains. Don't use <code>var</code> in new code; just recognise it when you see it.
+</Callout>
+
+## Naming things
+
+A name can contain letters, digits, `_` and `$`, but it can't start with a digit, and it can't be a reserved word such as `let`, `if` or `class`. Names are case-sensitive, so `total` and `Total` are different variables.
+
+JavaScript programmers write names in **camelCase**: the first word in lower case, each later word starting with a capital: `firstName`, `totalPrice`, `isLoggedIn`. Constants that are fixed settings are sometimes written in capitals, like `MAX_PLAYERS`.
+
+Good names say what the value means:
+
+```js
+// hard to read
+let x = 86400;
+let d = true;
+
+// easy to read
+const secondsPerDay = 86400;
+let isGameOver = true;
+```
+
+A name that starts with `is`, `has` or `can` tells readers the value is true or false.
+
+## The eight types
+
+Every value has a **type**. JavaScript has seven simple types, called **primitives**, plus objects:
+
+| Type | Examples | What it is for |
+|---|---|---|
+| number | `42`, `3.14`, `-7` | whole numbers and decimals, all the same type |
+| string | `"hi"`, `'Dhaka'`, `` `hello` `` | text |
+| boolean | `true`, `false` | yes or no answers |
+| undefined | `undefined` | "no value has been given" |
+| null | `null` | "deliberately empty" |
+| bigint | `12345678901234567890n` | whole numbers too big for number |
+| symbol | `Symbol("id")` | unique keys (the Blue line covers these) |
+| object | `{ name: "Ayesha" }`, `[1, 2, 3]` | collections and everything else |
+
+The `typeof` operator tells you a value's type as a string:
+
+<Js title="Asking a value its type">
+
+```js
+console.log(typeof 42);
+console.log(typeof "hello");
+console.log(typeof true);
+console.log(typeof undefined);
+console.log(typeof 10n);
+console.log(typeof { name: "Ayesha" });
+console.log(typeof [1, 2, 3]);       // arrays are objects
+console.log(typeof function () {});  // functions get their own answer
+console.log(typeof null);            // a famous mistake from 1995
+```
+
+</Js>
+
+Two answers are surprising. `typeof` says `"function"` for functions, even though functions are a kind of object. And `typeof null` says `"object"`, which is a bug in the very first version of JavaScript that can never be fixed without breaking old websites. To test for null, write `value === null`.
+
+## undefined and null
+
+Both mean "nothing", in two different ways:
+
+- **undefined** is what you get when no value was given: a variable declared without a value, a missing property, a function that returns nothing.
+- **null** is a value you set on purpose to say "empty for now".
+
+<Js title="Nothing, two ways">
+
+```js
+let winner;                 // declared, but no value yet
+console.log(winner);
+
+const player = { name: "Rafi" };
+console.log(player.email);  // no such property
+
+let selectedItem = null;    // nothing is selected, on purpose
+console.log(selectedItem);
+
+selectedItem = "Red shirt";
+console.log(selectedItem);
+```
+
+</Js>
+
+A good habit: never assign `undefined` yourself. Use `null` when you mean "empty", and let `undefined` mean "never set".
+
+## Values have types, variables don't
+
+A `let` variable can hold a number now and a string later. JavaScript doesn't complain, which is flexible but can hide mistakes. (TypeScript, on the Teal line, adds the checks back.)
+
+```js
+let answer = 42;
+answer = "forty-two"; // allowed, but usually a sign of muddled code
+```
+
+Keep each variable to one kind of value. Your future self will thank you.
+
+<Callout kind="deep" title="Primitives are copied, objects are shared">
+When you copy a primitive into another variable, you get a separate copy: changing one doesn't change the other. Objects work differently: two variables can point at the same object. Station R10 shows this with a picture.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Make a `const` called `city` holding `Dhaka` and a `let` called `visits` holding `1`. Then add 1 to `visits`.">
+
+```js
+// your code here
+```
+
+```js
+const city = "Dhaka";
+let visits = 1;
+visits = visits + 1;
+```
+
+```js
+return [city, visits];
+```
+
+</JsCh>
+
+<JsCh ask="Swap the values of `a` and `b`, so that `a` holds `second` and `b` holds `first`. Use a third variable called `temp`.">
+
+```js
+let a = "first";
+let b = "second";
+// swap them here
+```
+
+```js
+let a = "first";
+let b = "second";
+let temp = a;
+a = b;
+b = temp;
+```
+
+```js
+return [a, b];
+```
+
+</JsCh>
+
+<JsCh ask="Fill in `types` with the `typeof` of each of the four values, in order. Don't type the answers as strings: use `typeof`.">
+
+```js
+const values = [3.5, "3.5", false, null];
+const types = [];
+```
+
+```js
+const values = [3.5, "3.5", false, null];
+const types = [typeof values[0], typeof values[1], typeof values[2], typeof values[3]];
+```
+
+```js
+return types;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which line is an error?", ["`let a = 1; a = 2;`", "`const b = 1; b = 2;`", "`let c; c = 3;`", "`const d = 4; console.log(d + 1);`"], 1, "A const can't be assigned a new value."],
+  ["Which of these names is not allowed?", ["`totalPrice`", "`_count`", "`2ndPlace`", "`$price`"], 2, "A name can't start with a digit."],
+  ["What does `typeof null` give?", ["`\"null\"`", "`\"undefined\"`", "`\"object\"`", "an error"], 2, "It's a bug from 1995 that was never fixed. Test for null with `=== null`."],
+  ["You declare `let total;` and log it straight away. What do you see?", ["0", "null", "undefined", "an error"], 2, "A variable declared without a value holds undefined."],
+  ["When should you use `let` instead of `const`?", ["Always", "When the variable will be given a new value later", "For strings", "For numbers"], 1, "Default to const; use let for counters, totals and other values that change."],
+]} />
+
+## Exercises
+
+### 1. A profile card
+Make variables for a person's name, age, city and whether they are a student. Choose `let` or `const` for each and explain your choice in a comment. Log a sentence built from them, such as `Ayesha 19 Dhaka true`.
+
+### 2. Name doctor
+Rename the variables in this code so it explains itself, without changing what it does:
+
+```js
+let a = 120;
+let b = 0.15;
+let c = a * b;
+let d = a + c;
+console.log(d);
+```
+
+(Hint: it works out a bill with a tip.)
+
+### 3. Type detective
+Predict what `typeof` gives for each of these, then check in a lab: `0`, `"0"`, `""`, `[]`, `{}`, `undefined`, `NaN`, `typeof 5`. The last two are tricks. Find out why `typeof NaN` is `"number"`; the next station explains.

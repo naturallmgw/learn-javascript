@@ -1,0 +1,283 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Numbers and maths"
+track: a
+module: a3
+meta: "about 45 minutes · arithmetic and precedence · remainder · decimals and rounding · NaN and Infinity · Math · turning text into numbers · BigInt · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Most programs count, measure or add something up. Learn JavaScript's arithmetic operators and the order they run in, why 0.1 + 0.2 isn't exactly 0.3 and how to handle money safely, what NaN and Infinity are, the Math toolbox, and how to turn text that a user typed into a number."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a3-precedence" wide caption="JavaScript follows the same order of operations as maths: powers first, then multiplying and dividing, then adding and subtracting, left to right. Brackets change the order." />
+
+## The operators
+
+| Operator | Meaning | Example | Result |
+|---|---|---|---|
+| `+` | add | `7 + 2` | `9` |
+| `-` | subtract | `7 - 2` | `5` |
+| `*` | multiply | `7 * 2` | `14` |
+| `/` | divide | `7 / 2` | `3.5` |
+| `%` | remainder | `7 % 2` | `1` |
+| `**` | power | `7 ** 2` | `49` |
+
+There is only one number type for whole numbers and decimals, so `7 / 2` is `3.5`, not `3` as in some other languages.
+
+<Js title="Arithmetic">
+
+```js
+console.log(7 + 2, 7 - 2, 7 * 2, 7 / 2);
+console.log("7 % 2 =", 7 % 2);   // the remainder after dividing
+console.log("2 ** 10 =", 2 ** 10);
+console.log(2 + 3 * 4);          // * before +
+console.log((2 + 3) * 4);        // brackets first
+console.log(10 - 4 - 3);         // left to right: (10 - 4) - 3
+console.log(2 ** 3 ** 2);        // ** goes right to left: 2 ** 9
+```
+
+</Js>
+
+### The remainder operator
+
+`%` gives what is left over after dividing. It turns up all the time:
+
+- `n % 2 === 0` tells you whether `n` is even.
+- `minutes % 60` gives the minutes left after taking out whole hours.
+- `i % 3` cycles 0, 1, 2, 0, 1, 2 as `i` counts up, handy for taking turns.
+
+<Js title="Hours and minutes">
+
+```js
+const totalMinutes = 135;
+const hours = Math.floor(totalMinutes / 60);
+const minutes = totalMinutes % 60;
+console.log(totalMinutes + " minutes is " + hours + " h " + minutes + " min");
+
+console.log("Is 14 even?", 14 % 2 === 0);
+console.log("Is 15 even?", 15 % 2 === 0);
+```
+
+</Js>
+
+### Changing a variable in place
+
+```js
+let n = 10;
+n += 5;   // n = n + 5   → 15
+n -= 3;   // n = n - 3   → 12
+n *= 2;   // n = n * 2   → 24
+n /= 4;   // n = n / 4   → 6
+n **= 2;  // n = n ** 2  → 36
+n++;      // add 1       → 37
+n--;      // take 1      → 36
+```
+
+`n++` and `n--` are best used on a line of their own. Inside bigger expressions, `n++` and `++n` give different values (before or after adding), which makes code hard to read.
+
+## Decimals are not exact
+
+Computers store numbers in binary, and many decimals, such as 0.1, can't be written exactly in binary, just as 1/3 can't be written exactly in decimal. JavaScript uses the IEEE 754 "double" format, like Python, Java and C#, so this is not a JavaScript bug; every language that uses doubles behaves the same way.
+
+<Js title="The famous one">
+
+```js
+console.log(0.1 + 0.2);
+console.log(0.1 + 0.2 === 0.3);
+console.log((0.1 + 0.2).toFixed(2));        // a string, rounded for display
+console.log(Math.abs(0.1 + 0.2 - 0.3) < Number.EPSILON);  // "close enough"
+
+// Money: work in whole cents (or paisa), then divide only for display.
+const priceCents = 1999;                    // $19.99
+const totalCents = priceCents * 3;
+console.log("Total: $" + (totalCents / 100).toFixed(2));
+```
+
+</Js>
+
+Two rules keep you safe:
+
+1. **Round only when you show a number**, not in the middle of a calculation. `toFixed(2)` gives a string with two decimals.
+2. **Count money in whole units** such as cents or paisa. Whole numbers are exact up to 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`).
+
+## Rounding and the Math toolbox
+
+`Math` is a built-in object full of maths functions:
+
+<Js title="Math">
+
+```js
+console.log(Math.round(2.5), Math.round(2.4));   // nearest whole number
+console.log(Math.floor(2.9), Math.ceil(2.1));     // down, up
+console.log(Math.trunc(-2.9), Math.floor(-2.9));  // trunc cuts off; floor goes down
+console.log(Math.max(4, 9, 2), Math.min(4, 9, 2));
+console.log(Math.abs(-7), Math.sqrt(81), Math.PI);
+console.log(Math.round(3.14159 * 100) / 100);     // round to 2 decimals as a number
+
+// A random whole number from 1 to 6, like a dice roll
+const roll = Math.floor(Math.random() * 6) + 1;
+console.log("You rolled", roll);
+```
+
+</Js>
+
+`Math.random()` gives a decimal from 0 up to (but not including) 1. Multiply it by how many choices you want, round down with `Math.floor`, and add the smallest value. Run the lab a few times to see the dice change.
+
+## NaN and Infinity
+
+Some calculations have no sensible answer. Instead of stopping your program, JavaScript gives a special number:
+
+- `NaN`, "not a number", comes from maths that makes no sense, such as `"apple" * 2` or `Math.sqrt(-1)`.
+- `Infinity` and `-Infinity` come from numbers too big to store, or from dividing by zero.
+
+`NaN` spreads: any maths with `NaN` gives `NaN`. And `NaN` is not equal to anything, not even itself, so test for it with `Number.isNaN(x)`.
+
+<Js title="When maths goes wrong">
+
+```js
+console.log("apple" * 2);
+console.log(10 / 0, -10 / 0);
+console.log(NaN + 5);
+console.log(NaN === NaN);
+console.log(Number.isNaN("apple" * 2));
+console.log(typeof NaN);   // still a number, just not a valid one
+```
+
+</Js>
+
+## Text to numbers
+
+Anything typed into a web form arrives as a string. `"5" + "3"` is `"53"`, joined as text, so you need to turn strings into numbers first:
+
+<Js title="Converting">
+
+```js
+console.log("5" + "3");             // text joined
+console.log(Number("5") + Number("3"));
+console.log(Number("12.5"), Number(""), Number("12px"));
+console.log(parseInt("12px"), parseFloat("3.75 kg"));
+console.log(parseInt("ff", 16));    // hexadecimal
+console.log(String(42) + "!", (255).toString(2)); // number to text, and to binary
+console.log((1234567.891).toLocaleString("en-US"));
+```
+
+</Js>
+
+- `Number(text)` converts the whole string, or gives `NaN` if any part isn't a number. An empty string becomes `0`, a classic surprise.
+- `parseInt` and `parseFloat` read as many digits as they can from the start and stop at the first letter, which is good for `"12px"`.
+
+Always check the result with `Number.isNaN` before you trust input from a user.
+
+## Very big whole numbers: BigInt
+
+Past `Number.MAX_SAFE_INTEGER`, normal numbers start skipping. For exact huge whole numbers, add `n` to make a **BigInt**:
+
+```js
+console.log(9007199254740993);    // 9007199254740992, the last digit is lost
+console.log(9007199254740993n);   // exact
+console.log(2n ** 100n);          // 1267650600228229401496703205376n
+```
+
+You can't mix BigInts and normal numbers in one calculation (`1n + 1` is an error), and BigInts are whole numbers only. Most programs never need them; IDs from databases and cryptography are where you meet them.
+
+<Callout kind="tip" title="Readable numbers">
+You can put underscores in long numbers to make them readable: <code>1_000_000</code> is one million. Scientific notation works too: <code>2.5e6</code> is 2,500,000.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `toCelsius(f)` that turns a Fahrenheit temperature into Celsius with `(f - 32) * 5 / 9`, rounded to one decimal place as a number (not a string).">
+
+```js
+function toCelsius(f) {
+  return f - 32 * 5 / 9;
+}
+```
+
+```js
+function toCelsius(f) {
+  return Math.round((f - 32) * 5 / 9 * 10) / 10;
+}
+```
+
+```js
+return [toCelsius(212), toCelsius(32), toCelsius(98.6), toCelsius(0), toCelsius(-40)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `splitBill(totalCents, people)` that returns how many whole cents each person pays, rounded up so the bill is always covered, and `leftover(totalCents, people)` that returns how many cents can't be shared out evenly (use `%`).">
+
+```js
+function splitBill(totalCents, people) {
+  return totalCents / people;
+}
+function leftover(totalCents, people) {
+  return 0;
+}
+```
+
+```js
+function splitBill(totalCents, people) {
+  return Math.ceil(totalCents / people);
+}
+function leftover(totalCents, people) {
+  return totalCents % people;
+}
+```
+
+```js
+return [splitBill(1000, 3), leftover(1000, 3), splitBill(1200, 4), leftover(1200, 4), splitBill(999, 2)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `addInputs(a, b)` where `a` and `b` are strings from a form. Return their sum as a number, or `null` if either one is not a number. An empty string counts as not a number.">
+
+```js
+function addInputs(a, b) {
+  return a + b;
+}
+```
+
+```js
+function addInputs(a, b) {
+  if (a.trim() === "" || b.trim() === "") return null;
+  const x = Number(a);
+  const y = Number(b);
+  if (Number.isNaN(x) || Number.isNaN(y)) return null;
+  return x + y;
+}
+```
+
+```js
+return [addInputs("5", "3"), addInputs("2.5", "0.5"), addInputs("5", "apple"), addInputs("", "4"), addInputs("-1", "1")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is `2 + 3 * 2`?", ["10", "8", "12", "7"], 1, "Multiplying comes first: 3 * 2 = 6, then 2 + 6 = 8."],
+  ["What is `17 % 5`?", ["3.4", "3", "2", "85"], 2, "17 divided by 5 is 3 with 2 left over."],
+  ["Why is `0.1 + 0.2` not exactly `0.3`?", ["A JavaScript bug", "0.1 and 0.2 can't be stored exactly in binary, so a tiny error appears", "Because + joins text", "Because of rounding by toFixed"], 1, "Every language that uses binary floating point does the same. Round when you display."],
+  ["What does `Number(\"\")` give?", ["NaN", "0", "undefined", "an error"], 1, "An empty string converts to 0, which is why you should check for empty input first."],
+  ["How do you test whether `x` is NaN?", ["`x === NaN`", "`Number.isNaN(x)`", "`typeof x === \"NaN\"`", "`x == NaN`"], 1, "NaN is not equal to anything, not even itself."],
+]} />
+
+## Exercises
+
+### 1. Tip calculator
+Write code with a bill amount and a tip percentage in variables. Log the tip, the total and the amount each of 3 people pays, each with two decimals. Work in cents inside the calculation.
+
+### 2. Dice statistics
+Roll a six-sided dice 600 times (you'll need a loop from station R7, or just copy one line many times for now) and count how many sixes you get. Is it close to 100? Change it to a 20-sided dice.
+
+### 3. Seconds to a clock
+Given a number of seconds, such as `3725`, log it as `1:02:05` (hours, minutes, seconds). Use `Math.floor`, `%` and `String(n).padStart(2, "0")` to add the leading zeros.

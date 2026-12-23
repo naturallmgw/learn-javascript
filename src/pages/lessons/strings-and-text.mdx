@@ -1,0 +1,279 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Strings and text"
+track: a
+module: a4
+meta: "about 45 minutes · quotes and template literals · indexes and length · slice and includes · replace, split and join · trim and pad · Unicode and emoji · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Names, messages, search boxes, file names: a lot of programming is working with text. Learn the three kinds of quotes and when to use each, how to read single characters, cut out pieces with slice, search and replace, split text into words and join it back, and why emoji can count as two characters."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a4-indexes" wide caption="A string is a row of characters. Each one has an index, starting from 0, so the last index is always one less than the length. <code>slice(start, end)</code> copies from <code>start</code> up to, but not including, <code>end</code>." />
+
+## Three kinds of quotes
+
+```js
+const a = "double quotes";
+const b = 'single quotes';
+const c = `backticks: a template literal`;
+```
+
+Single and double quotes do exactly the same thing. Pick one style and stick to it (this course uses double). Use the other kind when the text contains a quote, or put a backslash in front of it:
+
+```js
+const said = 'She said "hi"';
+const its = "It's late";
+const both = "It's called \"The Loop\"";
+```
+
+Backticks make a **template literal**, the most useful of the three. You can drop values straight into the text with `${...}`, and the text can run over several lines:
+
+<Js title="Template literals">
+
+```js
+const name = "Nusrat";
+const items = 3;
+const price = 4.5;
+
+console.log(`Hello, ${name}!`);
+console.log(`You have ${items} items costing $${(items * price).toFixed(2)}.`);
+console.log(`Next year you'll be ${19 + 1}.`);
+
+const receipt = `Receipt
+-------
+${items} x tea  $${price.toFixed(2)}`;
+console.log(receipt);
+```
+
+</Js>
+
+Anything inside `${ }` is real JavaScript: a variable, a calculation, a function call. Before template literals, people glued strings together with `+`, like `"Hello, " + name + "!"`. You'll still see that a lot.
+
+### Special characters
+
+A backslash starts an **escape sequence**: `\n` is a new line, `\t` a tab, `\\` a real backslash, `\"` a quote inside double quotes, and `\u{1F600}` any Unicode character by its code.
+
+## Length, characters and indexes
+
+<Js title="Reading characters">
+
+```js
+const word = "JavaScript";
+console.log(word.length);        // how many characters
+console.log(word[0]);            // the first
+console.log(word[word.length - 1]); // the last, the old way
+console.log(word.at(-1));        // the last, the new way
+console.log(word.at(-2));
+console.log(word[50]);           // no such character
+```
+
+</Js>
+
+Strings are **immutable**: you can't change a character in place. `word[0] = "j"` quietly does nothing (or throws in strict mode). Every string method returns a **new** string and leaves the original alone, so you keep the result:
+
+```js
+let title = "hello";
+title.toUpperCase();          // the result is thrown away
+title = title.toUpperCase();  // now title is "HELLO"
+```
+
+## Cutting and searching
+
+<Js title="slice, includes, indexOf">
+
+```js
+const email = "ayesha.rahman@example.com";
+
+console.log(email.slice(0, 6));        // from 0 up to 6
+console.log(email.slice(-11));         // the last 11 characters
+const at = email.indexOf("@");
+console.log("@ is at index", at);
+console.log("User:", email.slice(0, at));
+console.log("Domain:", email.slice(at + 1));
+
+console.log(email.includes("@"));      // true or false
+console.log(email.startsWith("ayesha"), email.endsWith(".com"));
+console.log(email.indexOf("zzz"));     // -1 means "not found"
+```
+
+</Js>
+
+- `slice(start, end)` copies part of the string. Leave out `end` to go to the end. Negative numbers count from the end.
+- `indexOf(text)` gives the index where `text` first appears, or `-1`. `lastIndexOf` searches from the end.
+- `includes`, `startsWith` and `endsWith` answer yes or no.
+
+All of these are **case-sensitive**. To search without caring about case, turn both sides into lower case first: `name.toLowerCase().includes(search.toLowerCase())`.
+
+## Changing text
+
+<Js title="replace, case, trim, pad, repeat">
+
+```js
+const messy = "   Hello World   ";
+console.log(`[${messy.trim()}]`);
+console.log(`[${messy.trimStart()}]`);
+
+console.log("hello".toUpperCase(), "HELLO".toLowerCase());
+
+const s = "red, green, red, blue";
+console.log(s.replace("red", "pink"));     // only the first
+console.log(s.replaceAll("red", "pink"));  // every one
+
+console.log("7".padStart(3, "0"));         // "007"
+console.log("Name".padEnd(10, ".") + "Ayesha");
+console.log("ha".repeat(3));
+
+const name = "nusrat";
+console.log(name[0].toUpperCase() + name.slice(1)); // capitalise
+```
+
+</Js>
+
+## Splitting and joining
+
+`split` cuts a string into an **array** of pieces at a separator. `join` glues an array back into a string. Together they're the Swiss army knife of text handling. (Arrays get their own station, R9; for now, think of them as lists.)
+
+<Js title="split and join">
+
+```js
+const sentence = "the quick brown fox";
+const words = sentence.split(" ");
+console.log(words);
+console.log(words.length, "words");
+console.log(words.join("-"));
+console.log(words.reverse().join(" "));
+
+const csv = "Dhaka,Chattogram,Sylhet";
+console.log(csv.split(","));
+
+console.log("abc".split(""));              // every character
+console.log("2026-12-23".split("-").map(Number)); // text to numbers
+```
+
+</Js>
+
+## Comparing strings
+
+`===` compares strings exactly, character by character, including case. `<` and `>` compare them by character code, which puts all capital letters before small ones (`"Z" < "a"` is true). To sort words the way people expect, use `localeCompare`:
+
+```js
+console.log("apple" === "Apple");                    // false
+console.log("b".localeCompare("a"));                 // 1, b comes after a
+console.log("é".localeCompare("f", "fr"));           // -1 in French
+```
+
+## Unicode and emoji
+
+JavaScript strings are stored as UTF-16 **code units**. Most characters are one unit, but emoji and some rare characters need two, so `length` counts them as two. To work with what people see as characters, spread the string into an array with `[...text]`:
+
+<Js title="Emoji are longer than they look">
+
+```js
+const s = "I ❤️ JS 🚀";
+console.log(s.length);           // counts code units
+console.log([...s].length);      // closer to what you see
+console.log("🚀".length, [..."🚀"].length);
+console.log("🚀".codePointAt(0).toString(16));
+console.log(String.fromCodePoint(0x1F600));
+```
+
+</Js>
+
+<Callout kind="deep" title="Characters people see">
+Even <code>[...s]</code> isn't perfect: ❤️ is a heart plus an invisible "show as emoji" mark, and a family emoji can be seven code points joined together. When you really need to count visible characters, use <code>Intl.Segmenter</code>, which the Dates and Intl station shows. For everyday code, <code>length</code> is fine.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `initials(fullName)` that returns the first letter of each word in capitals, with no spaces. `initials(“ayesha binte rahman”)` gives `ABR`. Ignore extra spaces between words.">
+
+```js
+function initials(fullName) {
+  return fullName[0];
+}
+```
+
+```js
+function initials(fullName) {
+  const words = fullName.trim().split(" ").filter((w) => w !== "");
+  let result = "";
+  for (const w of words) result += w[0].toUpperCase();
+  return result;
+}
+```
+
+```js
+return [initials("ayesha binte rahman"), initials("Rafi Ahmed"), initials("  maya   chowdhury "), initials("x")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `makeUsername(first, last)` that returns the first name in lower case, a dot, then the first 4 letters of the last name in lower case, with spaces removed from both. `makeUsername(“Nusrat”, “Jahan Khan”)` gives `nusrat.jaha`.">
+
+```js
+function makeUsername(first, last) {
+  return first + "." + last;
+}
+```
+
+```js
+function makeUsername(first, last) {
+  const f = first.replaceAll(" ", "").toLowerCase();
+  const l = last.replaceAll(" ", "").toLowerCase().slice(0, 4);
+  return `${f}.${l}`;
+}
+```
+
+```js
+return [makeUsername("Nusrat", "Jahan Khan"), makeUsername("Rafi", "Ali"), makeUsername("Mary Anne", "Lee"), makeUsername("TOM", "Smithson")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `maskCard(number)` that shows only the last 4 digits of a card number and replaces every other digit with `*`. Spaces in the input should be removed first. `maskCard(“4111 1111 1111 1234”)` gives `************1234`.">
+
+```js
+function maskCard(number) {
+  return number;
+}
+```
+
+```js
+function maskCard(number) {
+  const digits = number.replaceAll(" ", "");
+  return "*".repeat(digits.length - 4) + digits.slice(-4);
+}
+```
+
+```js
+return [maskCard("4111 1111 1111 1234"), maskCard("5500000000000004"), maskCard("1234")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `\"JavaScript\".slice(0, 4)` give?", ["`\"Java\"`", "`\"JavaS\"`", "`\"avaS\"`", "`\"Script\"`"], 0, "From index 0 up to, but not including, index 4."],
+  ["`const name = \"Rafi\";` How do you write `Hi Rafi!` with a template literal?", ["`\"Hi ${name}!\"`", "`` `Hi ${name}!` ``", "`'Hi {name}!'`", "`` `Hi $name!` ``"], 1, "Only backticks understand `${...}`."],
+  ["`let t = \"hi\"; t.toUpperCase();` What is `t` afterwards?", ["`\"HI\"`", "`\"hi\"`", "`undefined`", "an error"], 1, "Strings never change; the method returns a new string, which here is thrown away."],
+  ["What does `\"a,b,c\".split(\",\")` give?", ["`\"abc\"`", "`[\"a\", \"b\", \"c\"]`", "`[\"a,b,c\"]`", "`3`"], 1, "split cuts the string at each comma and returns an array of the pieces."],
+  ["What does `\"hello\".indexOf(\"z\")` give?", ["0", "undefined", "-1", "null"], 2, "-1 is the signal for not found."],
+]} />
+
+## Exercises
+
+### 1. Title case
+Write a function that turns `"the lord of the rings"` into `"The Lord Of The Rings"`. Then improve it so short words like "of" and "the" stay small, except at the start.
+
+### 2. Palindromes
+A palindrome reads the same backwards, like "level" or "Was it a car or a cat I saw". Write `isPalindrome(text)` that ignores case, spaces and punctuation. (Hint: `split("")`, `reverse()` and `join("")` reverse a string; keep only letters by checking `/[a-z]/` on each character, or come back after the Regular expressions station.)
+
+### 3. Word stats
+Given a paragraph of text, log how many words it has, the longest word, and how many times the word "the" appears (in any case).

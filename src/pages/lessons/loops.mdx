@@ -1,0 +1,280 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Loops"
+track: a
+module: a7
+meta: "about 45 minutes · while and do while · the for loop · for...of · for...in and its traps · break and continue · nested and labelled loops · endless loops · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Computers are good at doing the same thing many times without getting bored. Learn the loops JavaScript offers, when to use each, how to stop early or skip a turn, how to loop inside a loop, and how to recognise and avoid the endless loop."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a7-forloop" wide caption="A <code>for</code> loop runs its start part once, then goes round and round: test, body, step, test, body, step... When the test is false, the loop ends and the program carries on after it." />
+
+## while
+
+The simplest loop repeats its body **while** a condition stays true:
+
+<Js title="Counting down">
+
+```js
+let n = 5;
+while (n > 0) {
+  console.log(n);
+  n = n - 1;
+}
+console.log("Lift off!");
+```
+
+</Js>
+
+Something inside the body must eventually make the condition false. Here it's `n = n - 1`. Forget it, and the loop never ends. The labs on this site stop runaway code after a few seconds; a real browser tab just freezes.
+
+`while` is the right choice when you don't know in advance how many times you'll go round, such as "keep rolling until you get a six":
+
+<Js title="Roll until a six">
+
+```js
+let rolls = 0;
+let roll = 0;
+while (roll !== 6) {
+  roll = Math.floor(Math.random() * 6) + 1;
+  rolls++;
+  console.log("rolled", roll);
+}
+console.log(`Got a six after ${rolls} rolls`);
+```
+
+</Js>
+
+A `do ... while` loop is the same, but checks its condition at the end, so the body always runs at least once:
+
+```js
+let answer;
+do {
+  answer = askSomething();   // ask at least once
+} while (answer === "");
+```
+
+## for
+
+When you count, the `for` loop puts the three counting parts on one line: where to start, when to keep going, and how to step.
+
+<Js title="for loops">
+
+```js
+for (let i = 1; i <= 5; i++) {
+  console.log("Lap", i);
+}
+
+// times table for 7
+for (let i = 1; i <= 10; i++) {
+  console.log(`7 x ${i} = ${7 * i}`);
+}
+
+// counting by twos, and backwards
+for (let i = 0; i <= 10; i += 2) console.log("even:", i);
+for (let i = 3; i > 0; i--) console.log("countdown:", i);
+```
+
+</Js>
+
+The variable `i` (short for index) only exists inside the loop. By convention, loops over a list start at `0` and use `i < list.length`, because indexes go from 0 to length - 1.
+
+## for...of: every item in a list
+
+Most of the time you don't need an index at all: you want each item of an array or each character of a string. `for...of` gives them to you directly:
+
+<Js title="for...of">
+
+```js
+const fruits = ["mango", "jackfruit", "lychee"];
+for (const fruit of fruits) {
+  console.log("I like", fruit);
+}
+
+for (const ch of "Hi!") {
+  console.log(ch);
+}
+
+// need the index too? entries() gives [index, item] pairs
+for (const [i, fruit] of fruits.entries()) {
+  console.log(i + 1, fruit);
+}
+```
+
+</Js>
+
+Use `const` for the loop variable in `for...of`: each time round you get a fresh variable.
+
+## for...in: keys of an object
+
+`for...in` goes over the **keys** (property names) of an object:
+
+```js
+const scores = { ayesha: 90, rafi: 75, maya: 82 };
+for (const name in scores) {
+  console.log(name, scores[name]);
+}
+```
+
+Don't use `for...in` on arrays. It gives you the indexes as strings, can include extra properties, and isn't guaranteed to be in order in every case. For objects, many people prefer `for (const [key, value] of Object.entries(obj))`, which station R10 shows.
+
+## break and continue
+
+- `break` leaves the loop straight away.
+- `continue` skips the rest of this turn and goes on to the next one.
+
+<Js title="Stopping and skipping">
+
+```js
+const numbers = [4, 8, -1, 15, 16, 23, 42];
+
+// find the first number over 10
+for (const n of numbers) {
+  if (n > 10) {
+    console.log("First over 10:", n);
+    break;
+  }
+}
+
+// add up the positive numbers, skipping negatives
+let total = 0;
+for (const n of numbers) {
+  if (n < 0) continue;
+  total += n;
+}
+console.log("Total of positives:", total);
+```
+
+</Js>
+
+## Loops inside loops
+
+A loop can contain another loop. The inner loop runs completely for every turn of the outer one, which is how you work with grids, tables and pairs:
+
+<Js title="A grid">
+
+```js
+for (let row = 1; row <= 3; row++) {
+  let line = "";
+  for (let col = 1; col <= 4; col++) {
+    line += `${row}${col} `;
+  }
+  console.log(line);
+}
+
+// stars
+for (let i = 1; i <= 5; i++) {
+  console.log("*".repeat(i));
+}
+```
+
+</Js>
+
+The inner body here runs 3 × 4 = 12 times. Nested loops multiply, so with two lists of 10,000 items a nested loop does 100 million steps. That's when you reach for better tools, such as the Map in station B10.
+
+To break out of an outer loop from inside an inner one, give the outer loop a **label**: `outer: for (...) { for (...) { if (found) break outer; } }`. You'll rarely need it, but it's good to recognise.
+
+<Callout kind="tip" title="Loops and array methods">
+Station B4 teaches array methods such as <code>map</code>, <code>filter</code> and <code>reduce</code>, which replace many loops with one line. Learn plain loops first: they're what those methods do inside, and sometimes a loop is still the clearest way.
+</Callout>
+
+## Challenges
+
+<JsCh ask="FizzBuzz: for the numbers 1 to 15, log `Fizz` if the number divides by 3, `Buzz` if it divides by 5, `FizzBuzz` if it divides by both, and the number itself otherwise.">
+
+```js
+for (let i = 1; i <= 15; i++) {
+  console.log(i);
+}
+```
+
+```js
+for (let i = 1; i <= 15; i++) {
+  if (i % 15 === 0) console.log("FizzBuzz");
+  else if (i % 3 === 0) console.log("Fizz");
+  else if (i % 5 === 0) console.log("Buzz");
+  else console.log(i);
+}
+```
+
+```js
+return __logs;
+```
+
+</JsCh>
+
+<JsCh ask="Write `sumTo(n)` that adds up all the whole numbers from 1 to `n` with a loop and returns the total. `sumTo(0)` is 0.">
+
+```js
+function sumTo(n) {
+  let total = 0;
+  return total;
+}
+```
+
+```js
+function sumTo(n) {
+  let total = 0;
+  for (let i = 1; i <= n; i++) total += i;
+  return total;
+}
+```
+
+```js
+return [sumTo(1), sumTo(5), sumTo(10), sumTo(100), sumTo(0)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `firstRepeat(text)` that returns the first character that appears for a second time while reading from the left, or `null` if no character repeats. `firstRepeat(“javascript”)` is `a`. Use loops; break or return as soon as you know.">
+
+```js
+function firstRepeat(text) {
+  return null;
+}
+```
+
+```js
+function firstRepeat(text) {
+  let seen = "";
+  for (const ch of text) {
+    if (seen.includes(ch)) return ch;
+    seen += ch;
+  }
+  return null;
+}
+```
+
+```js
+return [firstRepeat("javascript"), firstRepeat("abcdef"), firstRepeat("hello"), firstRepeat("abcabc"), firstRepeat("")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["How many times does `for (let i = 0; i < 4; i++)` run its body?", ["3", "4", "5", "forever"], 1, "i takes the values 0, 1, 2 and 3; at 4 the test fails."],
+  ["Which loop always runs its body at least once?", ["while", "for", "do ... while", "for...of"], 2, "do ... while checks its condition after the body."],
+  ["What is the best loop for going over every item of an array when you don't need the index?", ["for...in", "for...of", "while", "do ... while"], 1, "for...of hands you each item in order."],
+  ["What does `continue` do?", ["Leaves the loop", "Skips the rest of this turn and goes to the next one", "Restarts the loop from the beginning", "Pauses the program"], 1, "break leaves; continue skips to the next turn."],
+  ["`let i = 0; while (i < 3) { console.log(i); }` What happens?", ["Logs 0, 1, 2", "Logs 0 forever: i never changes, so the loop never ends", "An error", "Nothing"], 1, "The body must change something that the condition depends on."],
+]} />
+
+## Exercises
+
+### 1. Number guessing
+Pick a secret number from 1 to 100 with `Math.random`. Simulate a guesser that starts at 50 and halves the range each time it's told "too high" or "too low" (binary search). Log each guess and count how many guesses it needs. It never needs more than 7. Why?
+
+### 2. Multiplication table
+Print a 10 × 10 times table where every number is padded to four characters with `padStart`, so the columns line up.
+
+### 3. Prime numbers
+Write `isPrime(n)` with a loop that tries dividing by 2, 3, 4 and so on, stopping at the square root of `n`. Use it to log every prime below 100. How many are there?

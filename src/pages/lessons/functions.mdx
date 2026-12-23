@@ -1,0 +1,296 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Functions"
+track: a
+module: a8
+meta: "about 50 minutes · declarations and expressions · arrow functions · parameters and arguments · default and rest parameters · return · pure functions · functions as values · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A function is a named, reusable piece of code: write it once, use it whenever you like. Functions are the main building block of every JavaScript program. Learn the three ways to write one, how values go in and come out, default and rest parameters, why pure functions are easy to trust, and how functions can be passed around like any other value."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a8-machine" wide caption="A function is like a machine. <b>Parameters</b> are the slots for inputs; <b>arguments</b> are the actual values you put in when you call it. The body does the work, and <code>return</code> hands one value back." />
+
+## Writing and calling a function
+
+```js
+function greet(name) {
+  return `Hello, ${name}!`;
+}
+
+const message = greet("Ayesha");   // calling the function
+console.log(message);              // Hello, Ayesha!
+```
+
+- `function` starts the declaration, then comes the function's **name**.
+- In the round brackets are the **parameters**, names for the inputs.
+- The body in curly braces runs each time the function is **called**.
+- `return` ends the function and hands a value back to whoever called it.
+
+Calling is done with round brackets: `greet("Ayesha")`. Without the brackets, `greet` is the function itself, not its result.
+
+<Js title="Write once, use many times">
+
+```js
+function area(width, height) {
+  return width * height;
+}
+
+console.log(area(4, 5));
+console.log(area(10, 2.5));
+
+const room = area(3.5, 4) + area(2, 2);
+console.log("Room and cupboard:", room, "square metres");
+
+console.log(area);        // the function itself, not called
+```
+
+</Js>
+
+## return
+
+`return` does two things: it gives back a value, and it **stops** the function immediately. A function without `return`, or with a bare `return;`, gives back `undefined`.
+
+<Js title="What comes back">
+
+```js
+function sayHi(name) {
+  console.log("Hi " + name);   // logs, but returns nothing
+}
+const result = sayHi("Rafi");
+console.log("result is", result);
+
+function absolute(n) {
+  if (n < 0) return -n;        // leaves here for negatives
+  return n;
+}
+console.log(absolute(-7), absolute(7));
+```
+
+</Js>
+
+There's an important difference between **logging** a value and **returning** it. Logging shows something to a person; returning gives it to the rest of your program to use. Most functions should return their result and let the caller decide what to do with it.
+
+## Three ways to write a function
+
+```js
+// 1. a function declaration
+function double(n) {
+  return n * 2;
+}
+
+// 2. a function expression: a function stored in a variable
+const triple = function (n) {
+  return n * 3;
+};
+
+// 3. an arrow function: a shorter function expression
+const square = (n) => n * n;
+```
+
+Arrow functions are everywhere in modern JavaScript. Their rules:
+
+- If the body is a single expression, leave out the braces and `return`: `(n) => n * n`.
+- With braces, you need `return` as usual: `(n) => { return n * n; }`.
+- One parameter can drop its brackets (`n => n * n`), but this course keeps them for consistency.
+- To return an object directly, wrap it in round brackets: `() => ({ ok: true })`.
+
+<Js title="Arrow functions">
+
+```js
+const add = (a, b) => a + b;
+const isEven = (n) => n % 2 === 0;
+const shout = (text) => text.toUpperCase() + "!";
+const makePoint = (x, y) => ({ x, y });
+const rollDice = () => Math.floor(Math.random() * 6) + 1;
+
+console.log(add(2, 3), isEven(10), shout("hello"));
+console.log(makePoint(3, 4));
+console.log(rollDice());
+```
+
+</Js>
+
+There are a few real differences between the kinds (arrow functions don't have their own `this`, and declarations can be used before the line where they're written), which stations B1 and B3 explain. For now: use declarations for named, top-level functions and arrows for short functions you pass to other functions.
+
+## Parameters: defaults and rest
+
+If you call a function with fewer arguments than it has parameters, the missing ones are `undefined`. A **default value** fills them in:
+
+<Js title="Default and rest parameters">
+
+```js
+function greet(name = "friend", greeting = "Hello") {
+  return `${greeting}, ${name}!`;
+}
+console.log(greet());
+console.log(greet("Maya"));
+console.log(greet("Maya", "Good morning"));
+
+// rest parameter: any number of arguments, collected in an array
+function sum(...numbers) {
+  let total = 0;
+  for (const n of numbers) total += n;
+  return total;
+}
+console.log(sum(), sum(5), sum(1, 2, 3, 4));
+```
+
+</Js>
+
+The **rest parameter** `...numbers` must come last, and gathers all the remaining arguments into a real array.
+
+When a function needs many options, pass one object instead of a long list of parameters. Then callers can name each value and leave out what they don't need. Station B5 shows the neat way to unpack such an object.
+
+## Scope: what a function can see
+
+Variables made inside a function exist only inside it. They are **local**, so two functions can both use a variable called `total` without clashing. A function can read variables from outside it, though:
+
+```js
+const taxRate = 0.15;            // outside: visible inside functions
+
+function priceWithTax(price) {
+  const tax = price * taxRate;   // local to this function
+  return price + tax;
+}
+
+console.log(priceWithTax(100));  // 115
+// console.log(tax);             // ReferenceError: tax is not defined
+```
+
+Station B1 goes deeper into scope, and B2 shows the remarkable things that follow from it.
+
+## Pure functions
+
+A **pure** function gives the same output for the same input, and changes nothing outside itself. `area`, `add` and `isEven` above are pure. A function that changes a variable outside itself, logs, or uses `Math.random()` is not.
+
+Pure functions are easy to understand, test and reuse, because all you need to know is what goes in and what comes out. Keep as much of your program pure as you can, and keep the impure parts (logging, changing the page, saving data) at the edges.
+
+## Functions are values
+
+In JavaScript a function is a value, like a number or a string. You can store it in a variable, put it in an array or object, pass it to another function, and return it from a function. A function passed to another function is called a **callback**.
+
+<Js title="Passing functions around">
+
+```js
+function applyTwice(fn, value) {
+  return fn(fn(value));
+}
+const addTen = (n) => n + 10;
+console.log(applyTwice(addTen, 1));
+console.log(applyTwice((s) => s + "!", "Wow"));
+
+// a list of functions
+const steps = [(n) => n + 1, (n) => n * 2, (n) => n - 3];
+let x = 5;
+for (const step of steps) x = step(x);
+console.log("after all steps:", x);
+
+// a function that makes functions
+function multiplier(factor) {
+  return (n) => n * factor;
+}
+const double = multiplier(2);
+const triple = multiplier(3);
+console.log(double(7), triple(7));
+```
+
+</Js>
+
+This is the idea behind array methods like `map` and `filter`, event listeners in the browser, and much more. Functions that take or return functions are called **higher-order functions**.
+
+<Callout kind="tip" title="Good functions">
+A good function does one thing, has a name that says what (a verb, like <code>calculateTotal</code> or <code>isValidEmail</code>), takes what it needs as parameters rather than reaching for outside variables, and is short enough to read in one go. If you can't name it easily, it's probably doing too much.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write an arrow function `average` that takes any number of numbers (use a rest parameter) and returns their average. With no numbers it returns 0.">
+
+```js
+const average = (a, b) => (a + b) / 2;
+```
+
+```js
+const average = (...nums) => {
+  if (nums.length === 0) return 0;
+  let total = 0;
+  for (const n of nums) total += n;
+  return total / nums.length;
+};
+```
+
+```js
+return [average(2, 4), average(1, 2, 3, 4), average(10), average()];
+```
+
+</JsCh>
+
+<JsCh ask="Write `formatPrice(amount, currency = “$”, decimals = 2)` that returns the currency symbol followed by the amount with that many decimals. `formatPrice(5)` gives `$5.00`; `formatPrice(1200, “৳”, 0)` gives `৳1200`.">
+
+```js
+function formatPrice(amount, currency, decimals) {
+  return currency + amount;
+}
+```
+
+```js
+function formatPrice(amount, currency = "$", decimals = 2) {
+  return currency + amount.toFixed(decimals);
+}
+```
+
+```js
+return [formatPrice(5), formatPrice(3.456), formatPrice(1200, "৳", 0), formatPrice(9.5, "€"), formatPrice(0.1 + 0.2, "£", 1)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `makeCounter(start)` that returns a function. Each time the returned function is called it returns the next number, starting from `start`. Separate counters must count separately.">
+
+```js
+function makeCounter(start) {
+  return start;
+}
+```
+
+```js
+function makeCounter(start) {
+  let next = start;
+  return () => next++;
+}
+```
+
+```js
+const a = makeCounter(1);
+const b = makeCounter(10);
+return [a(), a(), a(), b(), b(), a()];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does a function return if it has no `return` statement?", ["0", "null", "undefined", "the last value it computed"], 2, "Without return, a function gives back undefined."],
+  ["What is the difference between a parameter and an argument?", ["There is none", "A parameter is the name in the definition; an argument is the value passed in a call", "Arguments are always numbers", "Parameters only exist in arrow functions"], 1, "In `function f(x)`, x is a parameter; in `f(5)`, 5 is an argument."],
+  ["Which arrow function returns an object?", ["`() => { ok: true }`", "`() => ({ ok: true })`", "`() => [ok: true]`", "`=> { ok: true }`"], 1, "Without the round brackets, the braces are read as a function body."],
+  ["`function f(a, b = 2) { return a + b; }` What is `f(5)`?", ["5", "7", "NaN", "an error"], 1, "b takes its default of 2."],
+  ["Which function is pure?", ["`(n) => n * 2`", "`(n) => { console.log(n); }`", "`() => Math.random()`", "`(n) => { total += n; }`"], 0, "Same input, same output, and nothing outside is changed."],
+]} />
+
+## Exercises
+
+### 1. Your toolbox
+Write five small pure functions you might use again: `clamp(n, min, max)`, `capitalize(word)`, `isBetween(n, low, high)`, `percent(part, whole)` and `randomInt(min, max)`. Call each one at least twice with different values.
+
+### 2. From script to functions
+Take your tip calculator from station R3 and split it into functions: one that works out the tip, one that works out each person's share, and one that formats money. The main code should be three short lines.
+
+### 3. Function factory
+Write `makeGreeter(greeting)` that returns a function taking a name, so that `makeGreeter("Salaam")("Ayesha")` gives `"Salaam, Ayesha!"`. Make greeters in three languages and store them in an object keyed by language code.

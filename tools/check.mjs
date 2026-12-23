@@ -91,6 +91,7 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   }
   if ((src.match(/^### \d\. /gm) || []).length < 3) err('fewer than 3 exercises');
   for (const m of src.matchAll(/<(Fig|Callout)\b[^>]*\\"/g)) err(`\\" inside a ${m[1]} attribute (breaks the build)`);
+  for (const m of src.matchAll(/^<(JsCh|DomCh|TsCh|Js|Dom|Ts)\b.*$/gm)) if (!/^<\w+(\s+\w+=("[^"]*"|\{[^}]*\}))*\s*\/?>$/.test(m[0])) err(`opening tag looks broken (a straight quote inside an attribute?): ${m[0].slice(0, 90)}`);
   const nch = (src.match(/<(JsCh|DomCh|TsCh)\b/g) || []).length;
   if (nch < 3) err(`only ${nch} challenges`);
 

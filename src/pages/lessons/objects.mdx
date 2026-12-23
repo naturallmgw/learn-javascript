@@ -1,0 +1,287 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Objects"
+track: a
+module: a10
+meta: "about 50 minutes · object literals · dot and bracket access · adding and deleting properties · methods · shorthand · Object.keys, values and entries · nested data · references · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Objects group related values under names: a user with a name and an email, a product with a price and a stock count. Almost everything in JavaScript is an object or works like one. Learn how to make objects, read and change their properties, give them methods, loop over them, nest them, and keep a list of objects, the shape of most real data."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a10-reference" wide caption="An object is a set of named properties. A variable holds a <b>reference</b> to the object, so two variables can point at the same one: change it through either name and both see the change." />
+
+## Object literals
+
+Curly braces make an object. Inside are **properties**: a key (the name), a colon, and a value, separated by commas.
+
+<Js title="An object">
+
+```js
+const user = {
+  name: "Ayesha",
+  age: 19,
+  city: "Dhaka",
+  isStudent: true,
+  languages: ["Bangla", "English"],
+};
+
+console.log(user);
+console.log(user.name);           // dot notation
+console.log(user["city"]);        // bracket notation
+console.log(user.languages[1]);
+console.log(user.email);          // missing: undefined
+```
+
+</Js>
+
+Keys are strings (or symbols, station B12). If a key isn't a valid name, such as `"first name"` with a space, quote it in the literal and use brackets to read it: `obj["first name"]`.
+
+### Dot or brackets?
+
+Use dot notation normally. Use brackets when the key is in a variable or worked out by code:
+
+```js
+const field = "age";
+console.log(user[field]);      // 19: the value of the variable is used
+console.log(user.field);       // undefined: looks for a key literally called "field"
+```
+
+## Changing objects
+
+<Js title="Add, change, delete">
+
+```js
+const product = { name: "Tea", price: 120 };
+
+product.price = 110;          // change
+product.stock = 40;           // add a new property
+product["on sale"] = true;    // a key with a space
+delete product["on sale"];    // remove a property
+
+console.log(product);
+console.log("stock" in product, "colour" in product);
+console.log(Object.hasOwn(product, "price"));
+```
+
+</Js>
+
+As with arrays, `const` stops the variable being pointed somewhere else; the object itself can still change. Station B6 shows how to freeze an object when you really want it fixed.
+
+## Shorthand
+
+When a variable has the same name as the key you want, write it once:
+
+```js
+const name = "Rafi";
+const age = 22;
+const person = { name, age };            // same as { name: name, age: age }
+
+const key = "score";
+const result = { [key]: 99 };            // computed key: { score: 99 }
+```
+
+## Methods
+
+A function stored in a property is called a **method**. Inside a method, `this` refers to the object the method was called on:
+
+<Js title="Methods">
+
+```js
+const account = {
+  owner: "Maya",
+  balance: 500,
+  deposit(amount) {
+    this.balance += amount;
+    return this.balance;
+  },
+  describe() {
+    return `${this.owner} has ${this.balance} taka`;
+  },
+};
+
+account.deposit(250);
+console.log(account.describe());
+console.log("abc".toUpperCase(), [3, 1, 2].includes(2)); // strings and arrays have methods too
+```
+
+</Js>
+
+`this` has rules of its own that trip up everyone at some point, so station B3 is devoted to it. For now: call methods with a dot, `object.method()`, and `this` is that object.
+
+## Looping over an object
+
+`Object.keys`, `Object.values` and `Object.entries` turn an object into arrays you can loop over:
+
+<Js title="keys, values, entries">
+
+```js
+const prices = { tea: 120, coffee: 250, juice: 90 };
+
+console.log(Object.keys(prices));
+console.log(Object.values(prices));
+console.log(Object.entries(prices));
+
+for (const [item, price] of Object.entries(prices)) {
+  console.log(`${item.padEnd(8)} ${price} taka`);
+}
+
+let total = 0;
+for (const p of Object.values(prices)) total += p;
+console.log("Everything:", total);
+
+// and back again: entries to an object
+const cheaper = Object.fromEntries(
+  Object.entries(prices).map(([k, v]) => [k, v * 0.9]),
+);
+console.log(cheaper);
+```
+
+</Js>
+
+## Nested data and lists of objects
+
+Real data is objects inside arrays inside objects. A list of objects, each with the same shape, is how you'll store most things: users, products, messages, tasks.
+
+<Js title="A contact book">
+
+```js
+const contacts = [
+  { name: "Ayesha", phone: "01711-000001", tags: ["family"] },
+  { name: "Rafi", phone: "01811-000002", tags: ["work", "football"] },
+  { name: "Maya", phone: "01911-000003", tags: ["work"], address: { city: "Sylhet" } },
+];
+
+for (const c of contacts) {
+  const city = c.address?.city ?? "unknown city";
+  console.log(`${c.name}: ${c.phone} (${city}) [${c.tags.join(", ")}]`);
+}
+
+// find everyone tagged "work"
+const work = [];
+for (const c of contacts) if (c.tags.includes("work")) work.push(c.name);
+console.log("Work:", work);
+
+contacts.push({ name: "Tom", phone: "01611-000004", tags: [] });
+console.log(contacts.length, "contacts");
+```
+
+</Js>
+
+## References, again
+
+Objects behave exactly like arrays when you copy them: assigning copies the reference, so two variables can share one object. That's the picture at the top of this page.
+
+```js
+const a = { name: "Ayesha", age: 19 };
+const b = a;           // same object
+b.age = 20;
+console.log(a.age);    // 20
+
+const c = { ...a };    // a new object with the same properties (shallow)
+c.age = 30;
+console.log(a.age);    // still 20
+console.log(a === b, a === c);  // true false
+```
+
+When a function changes an object it was given, the caller's object changes too. Sometimes that's what you want (like `account.deposit`); often it's a bug. A habit that helps: functions that compute something should return a **new** object (`{ ...obj, age: 20 }`) rather than change the one they were given.
+
+<Callout kind="note" title="Objects versus Maps">
+Objects are perfect for records with known fields, like a user. For collections where the keys come from data, such as counting words, a <code>Map</code> (station B10) is often better: any value can be a key, it keeps insertion order, and it has a <code>size</code>.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `makeProduct(name, price)` that returns an object with `name`, `price` and `inStock` set to `true`. Use shorthand properties.">
+
+```js
+function makeProduct(name, price) {
+  return { name: "name", price: "price" };
+}
+```
+
+```js
+function makeProduct(name, price) {
+  return { name, price, inStock: true };
+}
+```
+
+```js
+return [makeProduct("Tea", 120), makeProduct("Rice", 80)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `countWords(text)` that returns an object whose keys are the words of the text (split on spaces, lower case) and whose values are how many times each word appears.">
+
+```js
+function countWords(text) {
+  return {};
+}
+```
+
+```js
+function countWords(text) {
+  const counts = {};
+  for (const word of text.toLowerCase().split(" ")) {
+    if (word === "") continue;
+    counts[word] = (counts[word] ?? 0) + 1;
+  }
+  return counts;
+}
+```
+
+```js
+return [countWords("the cat and the hat"), countWords("Go go GO"), countWords("one")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `birthday(person)` that returns a new object with `age` one higher, without changing the object it was given.">
+
+```js
+function birthday(person) {
+  person.age++;
+  return person;
+}
+```
+
+```js
+function birthday(person) {
+  return { ...person, age: person.age + 1 };
+}
+```
+
+```js
+const p = { name: "Rafi", age: 22 };
+const q = birthday(p);
+return [p, q, p === q];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`const key = \"city\"; const u = { city: \"Khulna\" };` Which gives Khulna?", ["`u.key`", "`u[key]`", "`u[\"key\"]`", "`u.[key]`"], 1, "Brackets use the value of the variable; `u.key` looks for a property literally named key."],
+  ["What is `{ name, age }` short for?", ["`{ \"name\", \"age\" }`", "`{ name: name, age: age }`", "an array", "an error"], 1, "Shorthand properties use the variable's name as the key."],
+  ["What does `Object.entries({ a: 1, b: 2 })` give?", ["`[\"a\", \"b\"]`", "`[1, 2]`", "`[[\"a\", 1], [\"b\", 2]]`", "`{ a: 1, b: 2 }`"], 2, "An array of [key, value] pairs, handy with for...of."],
+  ["`const x = { n: 1 }; const y = x; y.n = 5;` What is `x.n`?", ["1", "5", "undefined", "an error"], 1, "x and y refer to the same object."],
+  ["Inside `const o = { greet() { return this.name; }, name: \"Maya\" };`, what does `o.greet()` give?", ["undefined", "`\"Maya\"`", "an error", "`\"greet\"`"], 1, "Called as o.greet(), `this` is o."],
+]} />
+
+## Exercises
+
+### 1. Library card
+Make an object for a book with title, author, year, a `borrowedBy` property that starts as `null`, and methods `borrow(name)` and `giveBack()`. `borrow` should refuse (return false) if the book is already out.
+
+### 2. Inventory report
+Given an array of products like `{ name, price, qty }`, log a table of each product's value (`price * qty`), then the total value of the stock, and the name of the most valuable line.
+
+### 3. Group by
+Write `groupBy(list, key)` that turns `[{ name: "Ayesha", city: "Dhaka" }, { name: "Rafi", city: "Sylhet" }, { name: "Maya", city: "Dhaka" }]` and `"city"` into `{ Dhaka: ["Ayesha", "Maya"], Sylhet: ["Rafi"] }`. (JavaScript now has `Object.groupBy` built in; station B10 shows it. Writing your own first is great practice.)

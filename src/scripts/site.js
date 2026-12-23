@@ -99,7 +99,7 @@ $$('.prose pre.astro-code').forEach((pre) => {
 $$('.quiz[data-json]').forEach((el) => {
   const qs = JSON.parse(el.dataset.json);
   let right = 0, answered = 0;
-  const md = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+  const md = (s) => esc(s).replace(/``\s?([\s\S]*?)\s?``|`([^`]+)`/g, (m, a, b) => '<code>' + (a ?? b) + '</code>');
   el.innerHTML = qs.map((q, i) => `<div class="qq" data-i="${i}"><p class="q"><span class="qn">${i + 1}</span>${md(q[0])}</p><div class="opts">${q[1].map((o, j) => `<button type="button" data-j="${j}">${md(o)}</button>`).join('')}</div><p class="fb" aria-live="polite"></p></div>`).join('') + '<p class="qscore" aria-live="polite"></p>';
   el.addEventListener('click', (e) => {
     const b = e.target.closest('.opts button'); if (!b || b.disabled) return;

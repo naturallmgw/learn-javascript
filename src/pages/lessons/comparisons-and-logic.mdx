@@ -1,0 +1,247 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Comparisons and logic"
+track: a
+module: a5
+meta: "about 40 minutes · comparison operators · === versus == · truthy and falsy · &&, || and ! · short-circuiting · ?? · type coercion · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Programs make decisions by asking yes-or-no questions: is the score high enough, is the user logged in, is the box empty? Learn the comparison operators, why JavaScript has two kinds of equals and which one to use, which values count as false, and how to combine questions with and, or and not."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a5-falsy" wide caption="When JavaScript needs a yes or no, such as in an <code>if</code>, it treats these eight values as false and every other value as true. An empty array and the string <code>'0'</code> are both truthy." />
+
+## Comparison operators
+
+A comparison gives a **boolean**: `true` or `false`.
+
+| Operator | Meaning |
+|---|---|
+| `===` | equal (same type and same value) |
+| `!==` | not equal |
+| `<` `>` | less than, greater than |
+| `<=` `>=` | less than or equal, greater than or equal |
+
+<Js title="Asking questions">
+
+```js
+const age = 17;
+console.log(age >= 18);       // old enough?
+console.log(age === 17);
+console.log(age !== 17);
+console.log("apple" === "apple", "apple" === "Apple");
+console.log(3 < 10, "3" < "10");   // numbers vs text: text compares letter by letter
+const canVote = age >= 18;
+console.log("Can vote:", canVote);
+```
+
+</Js>
+
+Notice `"3" < "10"` is `false`: as text, `"3"` comes after `"1"`, just like "c" comes after "b" in a dictionary. Always compare numbers as numbers.
+
+## Two kinds of equals
+
+JavaScript has **strict equality** `===` and **loose equality** `==`. Loose equality converts the values to the same type before comparing, following a long list of rules, and the results surprise everyone:
+
+<Js title="Why we use ===">
+
+```js
+console.log(1 == "1", 1 === "1");
+console.log(0 == "", 0 === "");
+console.log(0 == false, 0 === false);
+console.log(null == undefined, null === undefined);
+console.log("" == false, " \t\n" == 0);
+console.log([] == false, [] == ![]);   // yes, really
+```
+
+</Js>
+
+The rule for this course, and for most teams: **always use `===` and `!==`.** They never convert, so what you see is what you get. The one handy exception you'll see in other people's code is `x == null`, which is true for both `null` and `undefined`.
+
+<Callout kind="note" title="Comparing objects">
+<code>===</code> on two objects or arrays asks "are these the very same object?", not "do they look the same?". So <code>[1, 2] === [1, 2]</code> is <code>false</code>: two separate arrays that happen to hold the same numbers. Station B15 shows how to compare contents.
+</Callout>
+
+## Truthy and falsy
+
+`if` doesn't need a real boolean. It accepts any value and decides whether it is **truthy** or **falsy**. The figure above lists all eight falsy values. This lets you write short checks:
+
+```js
+if (username) { ... }       // username isn't "" (or null or undefined)
+if (items.length) { ... }   // the list isn't empty
+```
+
+`Boolean(x)` or `!!x` shows you how a value counts:
+
+<Js title="Truthy or falsy?">
+
+```js
+const values = [0, 1, "", "0", " ", null, undefined, NaN, [], {}, "false", -1];
+const show = (v) => typeof v === "string" ? JSON.stringify(v)
+  : Array.isArray(v) ? "[]" : typeof v === "object" && v !== null ? "{}" : String(v);
+for (const v of values) {
+  console.log(show(v).padEnd(10), Boolean(v) ? "truthy" : "falsy");
+}
+```
+
+</Js>
+
+The traps are `0` and `""`. If a score of 0 or an empty name is a valid value in your program, `if (score)` will treat it as missing. Then test what you mean: `if (score !== undefined)`.
+
+## And, or, not
+
+- `a && b` ("and") is true when **both** are true.
+- `a || b` ("or") is true when **at least one** is true.
+- `!a` ("not") flips true and false.
+
+```js
+const hasTicket = true;
+const isVip = false;
+const age = 20;
+
+const canEnter = hasTicket && age >= 18;    // true
+const getsLounge = isVip || age >= 65;      // false
+const needsTicket = !hasTicket;             // false
+```
+
+`!` runs first, then `&&`, then `||`. Brackets make mixed conditions clearer: `(a && b) || c`.
+
+## Short-circuiting: what && and || really return
+
+`&&` and `||` don't always return `true` or `false`. They return one of the two **values**:
+
+- `a || b` gives `a` if `a` is truthy, otherwise `b`.
+- `a && b` gives `a` if `a` is falsy, otherwise `b`.
+
+And they stop early: if the left side settles the answer, the right side never runs. This is called **short-circuiting**, and it is used everywhere:
+
+<Js title="Using the values">
+
+```js
+const typedName = "";
+console.log(typedName || "Guest");          // a default
+
+const user = { name: "Rafi" };
+console.log(user && user.name);             // only read .name if user exists
+
+const nobody = null;
+console.log(nobody && nobody.name);         // stops at null, no error
+
+let calls = 0;
+false && calls++;                           // the right side never runs
+console.log("calls:", calls);
+```
+
+</Js>
+
+## The ?? operator
+
+`||` has a problem as a default: it replaces **every** falsy value, including `0` and `""`, which are often perfectly good values. The **nullish coalescing** operator `??` only replaces `null` and `undefined`:
+
+<Js title="|| versus ??">
+
+```js
+const volumeSetting = 0;           // the user chose silence
+console.log(volumeSetting || 50);  // wrong: gives 50
+console.log(volumeSetting ?? 50);  // right: keeps 0
+
+let nickname;                      // never set
+console.log(nickname ?? "no nickname");
+
+let limit = null;
+limit ??= 10;                      // assign only if null or undefined
+console.log(limit);
+```
+
+</Js>
+
+Use `??` for defaults whenever 0, `""` or `false` could be real answers.
+
+## Challenges
+
+<JsCh ask="Write `canRide(age, height)` that returns true if the rider is at least 8 years old and at least 120 cm tall, or is any age but at least 140 cm tall.">
+
+```js
+function canRide(age, height) {
+  return age >= 8 || height >= 120;
+}
+```
+
+```js
+function canRide(age, height) {
+  return (age >= 8 && height >= 120) || height >= 140;
+}
+```
+
+```js
+return [canRide(10, 125), canRide(7, 130), canRide(6, 141), canRide(9, 119), canRide(30, 200)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `displayName(user)` that returns the user's `nickname` if it is set (even if it's an empty string, the user chose that), otherwise their `name`, otherwise `Anonymous`. A value counts as not set when it is null or undefined.">
+
+```js
+function displayName(user) {
+  return user.nickname || user.name || "Anonymous";
+}
+```
+
+```js
+function displayName(user) {
+  return user.nickname ?? user.name ?? "Anonymous";
+}
+```
+
+```js
+return [displayName({ name: "Rafi" }), displayName({ name: "Rafi", nickname: "R" }), displayName({ nickname: "", name: "Maya" }), displayName({}), displayName({ name: null, nickname: null })];
+```
+
+</JsCh>
+
+<JsCh ask="Write `isWeekend(day)` that is true for `Saturday` or `Sunday` in any mix of upper and lower case, and false for anything else. Use `===`, not `==`.">
+
+```js
+function isWeekend(day) {
+  return day == "Saturday";
+}
+```
+
+```js
+function isWeekend(day) {
+  const d = day.toLowerCase();
+  return d === "saturday" || d === "sunday";
+}
+```
+
+```js
+return [isWeekend("Saturday"), isWeekend("SUNDAY"), isWeekend("monday"), isWeekend("sunday "), isWeekend("Friday")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `5 === \"5\"` give?", ["true", "false", "an error", "undefined"], 1, "`===` never converts types, so a number and a string are never equal."],
+  ["Which value is truthy?", ["`0`", "`\"\"`", "`[]`", "`null`"], 2, "An empty array is an object, and every object is truthy."],
+  ["What does `0 || 10` give?", ["0", "10", "true", "false"], 1, "0 is falsy, so `||` moves on to the right side and returns it."],
+  ["What does `0 ?? 10` give?", ["0", "10", "true", "null"], 0, "`??` only replaces null and undefined, and 0 is neither."],
+  ["Why is `user && user.name` a common pattern?", ["It makes user an object", "It reads user.name only when user exists, avoiding an error", "It compares user and name", "It always returns true or false"], 1, "If user is null or undefined, && stops and returns it instead of crashing. Station R6 shows a shorter way: `user?.name`."],
+]} />
+
+## Exercises
+
+### 1. Leap years
+A year is a leap year if it divides by 4, except years that divide by 100, unless they also divide by 400. Write `isLeap(year)` in one return statement using `%`, `&&`, `||` and `!==`. Test 1900, 2000, 2024 and 2026.
+
+### 2. Equality table
+Make a table (with `console.table` or plain logs) that compares every pair from `[0, "", "0", null, undefined, false, NaN, []]` with both `==` and `===`. Which pairs surprise you?
+
+### 3. Form defaults
+A settings form gives you `{ volume: 0, theme: "", fontSize: undefined }`. Write code that fills in defaults of 50, "light" and 16 only when a value is really missing, keeping the user's 0 and choosing whether `""` should count as missing. Explain your choice in a comment.

@@ -1,0 +1,298 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Arrays"
+track: a
+module: a9
+meta: "about 50 minutes · making arrays · indexes and length · push, pop, shift and unshift · splice and slice · includes and indexOf · looping · nested arrays · copying versus sharing · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "An array is an ordered list of values: a shopping list, the scores in a game, the rows of a table. Learn how to make arrays, read and change items by index, add and remove items at either end or in the middle, search them, loop over them, put arrays inside arrays, and avoid the classic mistake of changing a list you thought you'd copied."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a9-array" wide caption="An array keeps its items in order, numbered from 0. <code>push</code> and <code>pop</code> work at the end, <code>unshift</code> and <code>shift</code> at the start. Adding at the end is cheap; adding at the start shifts every other item along." />
+
+## Making and reading arrays
+
+Square brackets make an array, with items separated by commas. Items can be any value, even a mix of types, though usually they're all the same kind.
+
+<Js title="Arrays">
+
+```js
+const shopping = ["milk", "eggs", "rice"];
+const scores = [90, 75, 82];
+const empty = [];
+const mixed = [1, "two", true, null];
+
+console.log(shopping);
+console.log(shopping.length);
+console.log(shopping[0], shopping[2]);
+console.log(shopping.at(-1));         // the last item
+console.log(shopping[5]);             // past the end: undefined
+
+shopping[1] = "brown eggs";           // change an item
+console.log(shopping);
+console.log(Array.isArray(shopping), typeof shopping);
+```
+
+</Js>
+
+Notice `shopping` is a `const`, yet we changed an item. `const` stops the **variable** from pointing at a different array; it doesn't freeze the array itself. That's normal and fine.
+
+## Adding and removing
+
+<Js title="push, pop, shift, unshift">
+
+```js
+const queue = ["Ayesha", "Rafi"];
+
+queue.push("Maya");            // add to the end
+console.log(queue);
+queue.unshift("Tom");          // add to the start
+console.log(queue);
+
+const last = queue.pop();      // remove from the end, and get it back
+console.log("popped", last, queue);
+const first = queue.shift();   // remove from the start
+console.log("shifted", first, queue);
+
+console.log(queue.push("Nusrat", "Lee"), "items now"); // push returns the new length
+```
+
+</Js>
+
+These four **change the array in place**. Methods that change the array they're called on are said to **mutate** it; it's worth knowing which methods do.
+
+## splice and slice
+
+They sound alike but do very different things:
+
+- `slice(start, end)` **copies** part of the array and leaves the original alone (like `slice` on strings).
+- `splice(start, deleteCount, ...newItems)` **changes** the array: removes items from the middle and/or inserts new ones there. It returns the removed items.
+
+<Js title="slice copies, splice changes">
+
+```js
+const letters = ["a", "b", "c", "d", "e"];
+
+console.log(letters.slice(1, 3));   // ["b", "c"]
+console.log(letters.slice(-2));     // last two
+console.log(letters);               // unchanged
+
+const removed = letters.splice(1, 2);           // remove 2 items from index 1
+console.log("removed", removed, "left", letters);
+
+letters.splice(1, 0, "X", "Y");                 // insert at index 1, remove none
+console.log(letters);
+
+letters.splice(letters.indexOf("Y"), 1);        // remove one item by value
+console.log(letters);
+```
+
+</Js>
+
+## Searching
+
+```js
+const fruits = ["mango", "banana", "lychee", "banana"];
+fruits.includes("lychee");    // true
+fruits.indexOf("banana");     // 1, the first one
+fruits.lastIndexOf("banana"); // 3
+fruits.indexOf("apple");      // -1, not found
+```
+
+To find an item by a condition rather than an exact value ("the first score over 80", "the user with this id"), use `find` and `findIndex`, which station B4 covers along with the other array methods.
+
+## Looping over arrays
+
+<Js title="Three ways round">
+
+```js
+const temps = [21, 25, 19, 30, 27];
+
+// 1. for...of: just the items (the usual choice)
+let sum = 0;
+for (const t of temps) sum += t;
+console.log("average", sum / temps.length);
+
+// 2. a counting loop: when you need the index or want to skip around
+for (let i = 0; i < temps.length; i += 2) console.log("day", i + 1, temps[i]);
+
+// 3. forEach with a callback
+temps.forEach((t, i) => {
+  if (t > 26) console.log(`hot on day ${i + 1}: ${t}°`);
+});
+```
+
+</Js>
+
+## Joining, reversing, sorting
+
+```js
+["a", "b", "c"].join(", ");   // "a, b, c"
+[1, 2, 3].reverse();          // [3, 2, 1], changes the array
+["pear", "apple", "fig"].sort();  // ["apple", "fig", "pear"], changes the array
+[10, 9, 100].sort();          // [10, 100, 9]: sorts as text!
+[10, 9, 100].sort((a, b) => a - b); // [9, 10, 100]
+```
+
+`sort()` without a compare function sorts items **as strings**, so numbers come out in a strange order. Always give numbers a compare function. Station B4 explains how compare functions work, and newer methods (`toSorted`, `toReversed`) that return a sorted copy instead of changing the original.
+
+## Arrays inside arrays
+
+An array can hold other arrays, which is a natural way to store a grid or a table:
+
+<Js title="A noughts and crosses board">
+
+```js
+const board = [
+  ["X", "O", "X"],
+  [" ", "X", "O"],
+  ["O", " ", "X"],
+];
+console.log(board[1][2]);          // row 1, column 2
+board[2][1] = "O";
+for (const row of board) console.log(row.join(" | "));
+
+// the diagonal
+const diag = [board[0][0], board[1][1], board[2][2]];
+console.log("diagonal all X?", diag.every((c) => c === "X"));
+```
+
+</Js>
+
+## Copying versus sharing
+
+This is the most important idea on this page. An array variable doesn't hold the items themselves: it holds a **reference**, a pointer to the array in memory. Assigning it to another variable copies the reference, not the array, so both names point to the **same** array:
+
+<Js title="Two names, one array">
+
+```js
+const original = [1, 2, 3];
+const sameOne = original;     // not a copy!
+sameOne.push(4);
+console.log(original);        // changed too
+
+const copy = [...original];   // a real (shallow) copy with spread
+copy.push(5);
+console.log(original, copy);
+
+console.log([1, 2] === [1, 2]);   // two different arrays
+console.log(original === sameOne);
+```
+
+</Js>
+
+`[...array]` (spread, station B5) or `array.slice()` makes a new array with the same items. It's a **shallow** copy: arrays inside it are still shared. Station B15 covers deep copies with `structuredClone`.
+
+The same is true when you pass an array to a function: the function gets a reference and can change your array. Good functions avoid that surprise by copying first, unless changing the array is their whole job.
+
+<Callout kind="deep" title="Holes and length">
+Setting <code>arr[10] = "x"</code> on a short array makes it longer and leaves empty slots, called holes. You can also set <code>arr.length = 0</code> to empty an array. Both are legal but confusing; prefer <code>push</code> and making a new empty array.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `moveToFront(list, item)` that moves `item` to the start of the array, if it's there, and returns the array. If it's not there, return the array unchanged. It's fine to change the array in place.">
+
+```js
+function moveToFront(list, item) {
+  list.unshift(item);
+  return list;
+}
+```
+
+```js
+function moveToFront(list, item) {
+  const i = list.indexOf(item);
+  if (i === -1) return list;
+  list.splice(i, 1);
+  list.unshift(item);
+  return list;
+}
+```
+
+```js
+return [moveToFront(["a", "b", "c"], "c"), moveToFront(["a", "b", "c"], "a"), moveToFront(["a", "b"], "z"), moveToFront(["x", "y", "x"], "x")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `addItem(list, item)` that returns a new array with `item` added at the end, without changing the original array.">
+
+```js
+function addItem(list, item) {
+  list.push(item);
+  return list;
+}
+```
+
+```js
+function addItem(list, item) {
+  return [...list, item];
+}
+```
+
+```js
+const before = ["milk"];
+const after = addItem(before, "tea");
+return [before, after, before === after];
+```
+
+</JsCh>
+
+<JsCh ask="Write `column(grid, c)` that returns an array of the values in column `c` of a 2D array (an array of rows), and `total(grid)` that adds up every number in the grid.">
+
+```js
+function column(grid, c) {
+  return grid[c];
+}
+function total(grid) {
+  return 0;
+}
+```
+
+```js
+function column(grid, c) {
+  const out = [];
+  for (const row of grid) out.push(row[c]);
+  return out;
+}
+function total(grid) {
+  let sum = 0;
+  for (const row of grid) for (const n of row) sum += n;
+  return sum;
+}
+```
+
+```js
+const g = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+return [column(g, 0), column(g, 2), total(g), total([[10], [20, 30]])];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`const a = [\"x\", \"y\", \"z\"];` What is `a[a.length - 1]`?", ["`\"x\"`", "`\"z\"`", "undefined", "3"], 1, "The last index is always length - 1."],
+  ["Which method removes the last item and returns it?", ["shift", "pop", "slice", "push"], 1, "pop takes from the end; shift takes from the start."],
+  ["What does `[3, 20, 100].sort()` give?", ["`[3, 20, 100]`", "`[100, 20, 3]`", "`[3, 100, 20]`", "an error"], 1, "Without a compare function, items are compared as text: \"100\" comes before \"20\", which comes before \"3\". Use `sort((a, b) => a - b)` for numbers."],
+  ["`const b = a; b.push(1);` What happens to a?", ["Nothing", "It gets the 1 too, because a and b are the same array", "An error, because a is const", "a becomes a copy"], 1, "Assigning an array copies the reference, not the items."],
+  ["Which makes a separate copy of an array?", ["`const c = a;`", "`const c = [...a];`", "`const c = a.push();`", "`const c = a[0];`"], 1, "Spread builds a new array with the same items."],
+]} />
+
+## Exercises
+
+### 1. Shopping list app
+Write functions `add(list, item)` (no duplicates), `remove(list, item)`, `move(list, from, to)` and `show(list)` that logs the list numbered from 1. Use them to build and rearrange a list.
+
+### 2. Rotate
+Write `rotate(arr, k)` that moves every item `k` places to the right, wrapping round, so `rotate([1, 2, 3, 4, 5], 2)` gives `[4, 5, 1, 2, 3]`. Return a new array. Make it work for `k` bigger than the length and for negative `k`.
+
+### 3. Winner check
+For a noughts and crosses board stored as a 3 × 3 array, write `winner(board)` that returns `"X"`, `"O"` or `null`, checking all rows, columns and both diagonals.

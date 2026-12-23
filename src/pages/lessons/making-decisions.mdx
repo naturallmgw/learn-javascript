@@ -1,0 +1,338 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Making decisions"
+track: a
+module: a6
+meta: "about 40 minutes · if, else if and else · blocks and braces · the conditional operator · switch · guard clauses · optional chaining ?. · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A program that always does the same thing isn't very useful. Learn how to run code only when a condition is true, choose between several paths, pick a value with the short conditional operator, use switch for many fixed cases, and keep decisions readable with guard clauses and optional chaining."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="a6-ifelse" wide caption="An <code>if ... else if ... else</code> chain asks its questions in order and runs the branch of the first one that is true. The rest are skipped. If none is true, the <code>else</code> branch runs." />
+
+## if
+
+```js
+if (condition) {
+  // runs only when the condition is truthy
+}
+```
+
+The condition goes in round brackets, and the code to run goes in a **block** of curly braces. Add `else` for the other case:
+
+<Js title="if and else">
+
+```js
+const temperature = 31;
+
+if (temperature > 30) {
+  console.log("It's hot. Drink water.");
+} else {
+  console.log("Nice weather.");
+}
+
+const hour = 9;
+if (hour < 12) {
+  console.log("Good morning");
+}
+console.log("This line always runs");
+```
+
+</Js>
+
+Indent the code inside a block (two spaces in this course) so the shape of the program is easy to see. You can leave out the braces when a block is a single line (`if (x) doSomething();`), but always writing them avoids a classic bug where you add a second line and it isn't inside the `if`.
+
+## else if: more than two paths
+
+<Js title="Grades">
+
+```js
+function grade(score) {
+  if (score >= 90) {
+    return "A";
+  } else if (score >= 80) {
+    return "B";
+  } else if (score >= 70) {
+    return "C";
+  } else if (score >= 60) {
+    return "D";
+  } else {
+    return "F";
+  }
+}
+
+for (const s of [95, 85, 72, 60, 12]) {
+  console.log(s, "→", grade(s));
+}
+```
+
+</Js>
+
+Order matters: the first true condition wins. If you tested `score >= 60` first, a score of 95 would get a D. Put the narrowest or highest case first.
+
+(`function` and `for` get their own stations soon. Here they just let us try several scores at once.)
+
+## The conditional operator
+
+When you only need to **choose a value**, an `if` statement is long-winded. The conditional (or ternary) operator does it in one expression:
+
+```js
+condition ? valueIfTrue : valueIfFalse
+```
+
+<Js title="Choosing a value">
+
+```js
+const items = 1;
+console.log(`You have ${items} ${items === 1 ? "item" : "items"}`);
+
+const age = 15;
+const ticket = age < 12 ? "child" : age < 65 ? "adult" : "senior";
+console.log("Ticket:", ticket);
+
+const isMember = true;
+const price = isMember ? 8 : 10;
+console.log("Price:", price);
+```
+
+</Js>
+
+Use it for short choices like these. Chaining two is fine if you lay it out clearly; for anything longer, an `if` or a function is easier to read.
+
+## switch
+
+`switch` compares one value against a list of fixed cases using `===`. It reads well when there are many exact values to match:
+
+<Js title="switch">
+
+```js
+function dayType(day) {
+  switch (day) {
+    case "Saturday":
+    case "Sunday":
+      return "weekend";
+    case "Friday":
+      return "almost weekend";
+    case "Monday":
+    case "Tuesday":
+    case "Wednesday":
+    case "Thursday":
+      return "weekday";
+    default:
+      return "not a day";
+  }
+}
+console.log(dayType("Sunday"), dayType("Tuesday"), dayType("Friday"), dayType("Caturday"));
+
+const command = "stop";
+switch (command) {
+  case "go":
+    console.log("Going");
+    break;
+  case "stop":
+    console.log("Stopping");
+    // no break here: it falls through!
+  case "pause":
+    console.log("Pausing");
+    break;
+}
+```
+
+</Js>
+
+Each `case` needs a `break` (or a `return`) at the end, or the code **falls through** into the next case, as the second example shows. Falling through on purpose, as with `"Saturday"` and `"Sunday"`, is useful; doing it by accident is a bug. `default` runs when no case matches.
+
+Many JavaScript developers prefer an object lookup to a long `switch` when every case just picks a value:
+
+```js
+const sounds = { cat: "meow", dog: "woof", cow: "moo" };
+console.log(sounds["dog"] ?? "...");   // "woof"
+```
+
+## Guard clauses
+
+Deeply nested `if`s are hard to follow. A **guard clause** deals with the special cases first and returns early, so the main code isn't buried:
+
+```js
+// nested
+function checkout(cart, user) {
+  if (user) {
+    if (cart.length > 0) {
+      if (user.address) {
+        return "Order placed";
+      } else {
+        return "Add an address";
+      }
+    } else {
+      return "Your cart is empty";
+    }
+  } else {
+    return "Please sign in";
+  }
+}
+
+// with guard clauses: same result, much flatter
+function checkout2(cart, user) {
+  if (!user) return "Please sign in";
+  if (cart.length === 0) return "Your cart is empty";
+  if (!user.address) return "Add an address";
+  return "Order placed";
+}
+```
+
+## Optional chaining: ?.
+
+Data from the outside world is often incomplete. Reading a property of `undefined` is an error, so code used to be full of `user && user.address && user.address.city`. The optional chaining operator `?.` stops and gives `undefined` as soon as it meets `null` or `undefined`:
+
+<Js title="?. with ??">
+
+```js
+const order1 = { customer: { name: "Maya", address: { city: "Sylhet" } } };
+const order2 = { customer: { name: "Tom" } };
+const order3 = {};
+
+for (const o of [order1, order2, order3]) {
+  const city = o.customer?.address?.city ?? "no address";
+  console.log(city);
+}
+
+const settings = null;
+console.log(settings?.theme);        // undefined, not an error
+console.log(order1.customer.greet?.()); // call it only if it exists
+```
+
+</Js>
+
+Pair `?.` with `??` to give a default. Don't sprinkle `?.` everywhere, though: if a value should always be there, a loud error tells you about a bug sooner than a quiet `undefined` does.
+
+<Callout kind="tip" title="Decisions in small functions">
+Most of the decisions in this lesson sit inside small functions that return a value. That's a good habit: a function with a clear name, such as <code>grade(score)</code> or <code>canCheckout(user)</code>, is easier to test and reuse than an <code>if</code> buried in a long script.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `ticketPrice(age)`: under 3 is free (0), 3 to 11 pays 5, 12 to 64 pays 12, and 65 or over pays 7. Ages below 0 should return `null`.">
+
+```js
+function ticketPrice(age) {
+  if (age < 12) return 5;
+  return 12;
+}
+```
+
+```js
+function ticketPrice(age) {
+  if (age < 0) return null;
+  if (age < 3) return 0;
+  if (age < 12) return 5;
+  if (age < 65) return 12;
+  return 7;
+}
+```
+
+```js
+return [-1, 0, 2, 3, 11, 12, 64, 65, 90].map(ticketPrice);
+```
+
+</JsCh>
+
+<JsCh ask="Write `trafficLight(colour)` with a `switch` that returns `stop` for red, `get ready` for amber or yellow, `go` for green, and `broken` for anything else.">
+
+```js
+function trafficLight(colour) {
+  if (colour === "red") return "stop";
+}
+```
+
+```js
+function trafficLight(colour) {
+  switch (colour) {
+    case "red":
+      return "stop";
+    case "amber":
+    case "yellow":
+      return "get ready";
+    case "green":
+      return "go";
+    default:
+      return "broken";
+  }
+}
+```
+
+```js
+return ["red", "amber", "yellow", "green", "blue", "RED"].map(trafficLight);
+```
+
+</JsCh>
+
+<JsCh ask="Write `shippingCity(order)` that returns the order's `shipping.address.city`, or the `billing.city` if there is no shipping city, or `unknown` if neither exists. Any part might be missing.">
+
+```js
+function shippingCity(order) {
+  return order.shipping.address.city;
+}
+```
+
+```js
+function shippingCity(order) {
+  return order?.shipping?.address?.city ?? order?.billing?.city ?? "unknown";
+}
+```
+
+```js
+return [
+  shippingCity({ shipping: { address: { city: "Khulna" } }, billing: { city: "Dhaka" } }),
+  shippingCity({ billing: { city: "Dhaka" } }),
+  shippingCity({ shipping: {} }),
+  shippingCity({}),
+  shippingCity(null),
+];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`if (score >= 50) {...} else if (score >= 80) {...}` What is wrong?", ["Nothing", "The second branch can never run, because any score of 80 or more already matched the first", "else if must be written elseif", "You can't compare with >="], 1, "Put the narrower condition first."],
+  ["What does `x > 10 ? \"big\" : \"small\"` give when x is 10?", ["`\"big\"`", "`\"small\"`", "`true`", "an error"], 1, "10 > 10 is false, so the value after the colon is used."],
+  ["In a switch, what happens if a case has no break or return?", ["An error", "The switch stops", "The code falls through into the next case", "The default case runs"], 2, "Falling through is sometimes useful, but usually a forgotten break."],
+  ["What does `user?.address?.city` give when user is `{}`?", ["an error", "`null`", "`undefined`", "`\"\"`"], 2, "`user.address` is undefined, so `?.` stops there and gives undefined."],
+  ["What is a guard clause?", ["A comment that explains a condition", "An early return that handles a special case first, so the main code needn't be nested", "A switch default", "A try/catch block"], 1, "Guard clauses keep the main path of a function flat and readable."],
+]} />
+
+## Exercises
+
+### 1. Rock, paper, scissors
+Write `winner(a, b)` where each of `a` and `b` is `"rock"`, `"paper"` or `"scissors"`. Return `"a"`, `"b"` or `"draw"`. Try it with `if`, then try it with an object that says what each choice beats.
+
+### 2. BMI category
+Write a function that takes weight in kg and height in m, works out BMI (`weight / height ** 2`), and returns `"under"`, `"healthy"`, `"over"` or `"well over"` using the usual cut-offs of 18.5, 25 and 30. Handle a height of 0 with a guard clause.
+
+### 3. Untangle it
+Rewrite this with guard clauses and no `else`:
+
+```js
+function access(user) {
+  if (user !== null) {
+    if (user.banned) {
+      return "blocked";
+    } else {
+      if (user.role === "admin") {
+        return "everything";
+      } else {
+        return "read only";
+      }
+    }
+  } else {
+    return "log in first";
+  }
+}
+```

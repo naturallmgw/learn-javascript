@@ -21,7 +21,7 @@ const stops = line.mods.map((m) => ALL.find((a) => a.id === m[0]));
       <div class="sign">
         <span class="roundel" aria-hidden="true">{label(f.module)}</span>
         <div>
-          <p class="sline">{line.line} · station {f.module.slice(1)} of {line.mods.length} · <span class={`lv lv-${mod[2]}`}>{lvName}</span></p>
+          <p class="sline"><span>{line.line}</span><span>·</span><span>station {f.module.slice(1)} of {line.mods.length}</span><span>·</span><span class={`lv lv-${mod[2]}`}>{lvName}</span></p>
           <h1>{f.title}</h1>
         </div>
       </div>
