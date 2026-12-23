@@ -1,0 +1,273 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Regular expressions"
+track: b
+module: b14
+meta: "about 55 minutes · literals and RegExp · character classes · quantifiers · anchors · groups and named groups · flags · test, match, matchAll and replace · replacing with a function · lookarounds · catastrophic backtracking · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A regular expression is a tiny language for describing patterns in text: an email address, a date, a word that starts with a capital. With one you can check, find, pull out and replace text in ways that would take a page of loops. They look cryptic at first; learn to read them piece by piece and they become one of your sharpest tools."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b14-regex" wide caption="A regular expression read left to right: where it must start, what each part may contain and how many times, what it must end with, and the flags after the last slash. Named groups pull pieces out by name." />
+
+## Making a regular expression
+
+Write it between slashes, with optional **flags** after the last slash, or build it from a string with `new RegExp` when the pattern comes from data:
+
+```js
+const re = /cat/i;                    // the i flag: ignore case
+const word = "dog";
+const re2 = new RegExp(`\\b${word}\\b`, "g");  // backslashes doubled inside a string
+```
+
+The simplest test is `re.test(text)`, which answers true or false:
+
+<Js title="Does it match?">
+
+```js
+console.log(/cat/.test("concatenate"));      // anywhere in the text
+console.log(/cat/.test("Cat"));              // case matters...
+console.log(/cat/i.test("Cat"));             // ...unless you add i
+console.log(/^cat/.test("concatenate"));     // ^ means "at the start"
+console.log(/^\d{4}$/.test("2026"), /^\d{4}$/.test("20266"));
+```
+
+</Js>
+
+## The building blocks
+
+| Pattern | Matches |
+|---|---|
+| `abc` | the exact characters abc |
+| `.` | any one character except a newline |
+| `\d` `\w` `\s` | a digit, a word character (letter, digit, _), a space or tab or newline |
+| `\D` `\W` `\S` | anything **except** those |
+| `[aeiou]` | one of the characters listed |
+| `[a-z0-9]` | one character in these ranges |
+| `[^0-9]` | one character **not** listed |
+| `^` `$` | the start and the end of the text (or of a line with the m flag) |
+| `\b` | a word boundary: between a word character and a non-word one |
+| `a\|b` | a or b |
+| `\.` `\(` `\?` | a backslash makes a special character literal |
+
+### Quantifiers: how many
+
+| Quantifier | Means |
+|---|---|
+| `?` | 0 or 1 (optional) |
+| `*` | 0 or more |
+| `+` | 1 or more |
+| `{3}` `{2,4}` `{2,}` | exactly 3, from 2 to 4, 2 or more |
+
+Quantifiers are **greedy**: they take as much as they can. Add `?` to make one lazy, taking as little as possible:
+
+<Js title="Greedy and lazy">
+
+```js
+const html = "<b>bold</b> and <i>italic</i>";
+console.log(html.match(/<.+>/)[0]);     // greedy: from the first < to the last >
+console.log(html.match(/<.+?>/)[0]);    // lazy: the first tag only
+console.log("aaaa".match(/a{2,3}/)[0]);
+console.log("colour color".match(/colou?r/g));
+```
+
+</Js>
+
+## Flags
+
+| Flag | Effect |
+|---|---|
+| `g` | global: find every match, not just the first |
+| `i` | ignore case |
+| `m` | multiline: `^` and `$` match at each line |
+| `s` | dotAll: `.` also matches newlines |
+| `u` / `v` | Unicode-aware: handle emoji properly and allow `\p{...}` classes |
+| `y` | sticky: match only at `lastIndex` |
+
+## Finding and extracting
+
+Strings have four methods that take regular expressions:
+
+<Js title="match, matchAll, search, split">
+
+```js
+const text = "Call 01711-123456 or 01811-654321 before 5pm.";
+
+console.log(text.search(/\d/));                       // index of the first match
+console.log(text.match(/\d{5}-\d{6}/));                // the first match, with details
+console.log(text.match(/\d{5}-\d{6}/g));               // g: an array of all matches
+
+for (const m of text.matchAll(/(\d{5})-(\d{6})/g)) {
+  console.log("prefix", m[1], "number", m[2], "at", m.index);
+}
+
+console.log("one, two;three  four".split(/[,;\s]+/));  // split on any separator
+```
+
+</Js>
+
+Round brackets make a **capturing group**: the part of the match inside them is kept as `m[1]`, `m[2]` and so on. A **named group** `(?<name>...)` puts it in `m.groups.name`, which is much easier to read. `(?:...)` groups without capturing.
+
+<Js title="Named groups">
+
+```js
+const dateRe = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
+const m = "2026-12-23".match(dateRe);
+console.log(m.groups);
+const { year, month, day } = m.groups;
+console.log(`${day}/${month}/${year}`);
+
+const log = `2026-12-23 10:02 ERROR disk full
+2026-12-23 10:05 INFO backup done
+2026-12-23 10:09 ERROR network down`;
+const errors = [...log.matchAll(/^(?<time>\S+ \S+) ERROR (?<msg>.+)$/gm)].map((x) => x.groups);
+console.log(errors);
+```
+
+</Js>
+
+## Replacing
+
+`replace` and `replaceAll` accept a regular expression. In the replacement, `$1` or `$<name>` inserts a group. Or pass a **function** that gets each match and returns its replacement:
+
+<Js title="replace with groups and functions">
+
+```js
+console.log("2026-12-23".replace(/(\d+)-(\d+)-(\d+)/, "$3/$2/$1"));
+console.log("John Smith".replace(/(?<first>\w+) (?<last>\w+)/, "$<last>, $<first>"));
+
+const prices = "Tea 120, Rice 80, Oil 190";
+console.log(prices.replace(/\d+/g, (n) => Math.round(n * 1.1)));   // raise every price
+
+const template = "Hi {name}, your order {id} ships {when}.";
+const data = { name: "Maya", id: "A-17", when: "tomorrow" };
+console.log(template.replace(/\{(\w+)\}/g, (_, key) => data[key] ?? `{${key}}`));
+
+console.log("too    many     spaces".replace(/\s+/g, " "));
+console.log("snake_case_name".replace(/_(\w)/g, (_, c) => c.toUpperCase()));
+```
+
+</Js>
+
+Without the `g` flag, `replace` only changes the first match. `replaceAll` insists on `g` when you give it a regular expression.
+
+## Lookarounds and Unicode
+
+A **lookahead** `(?=...)` or `(?!...)` checks what comes next without including it in the match. A **lookbehind** `(?<=...)` or `(?<!...)` checks what came before. They're handy for rules like "a password must contain a digit":
+
+```js
+const strong = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{8,}$/;
+strong.test("Secret123");   // true: has a digit, a lower and an upper case letter, 8+ long
+
+"price: $40".match(/(?<=\$)\d+/)[0];   // "40", the $ itself not included
+```
+
+With the `u` or `v` flag you can match by Unicode property, so patterns work beyond English letters:
+
+```js
+/^\p{L}+$/u.test("Ayesha");      // \p{L} = any letter
+/^\p{L}+$/u.test("আয়েশা");        // Bangla letters... and marks: use [\p{L}\p{M}]+
+/\p{Emoji_Presentation}/u.test("hi 🚀");
+```
+
+## When not to use them
+
+Regular expressions are great for **short, regular** patterns. They're the wrong tool for nested structures such as HTML or JSON: use a real parser (`DOMParser`, `JSON.parse`). And some patterns can be catastrophically slow: nested quantifiers such as `/(a+)+$/` can take billions of steps on a string like `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaab"`, freezing the page. This is a real attack, called ReDoS. Keep patterns simple, avoid quantifiers inside quantified groups, and test with long inputs.
+
+<Callout kind="tip" title="Validating email">
+A complete email regex is pages long and still wrong. In practice, check for something like <code>/^[^\s@]+@[^\s@]+\.[^\s@]+$/</code> (no spaces, one @, a dot after it), use <code>input type="email"</code> in forms, and confirm by sending an email. The same goes for names and addresses: be generous in what you accept.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `isPostcode(text)` that is true for a Bangladeshi postcode: exactly 4 digits and nothing else (no spaces).">
+
+```js
+function isPostcode(text) {
+  return /\d{4}/.test(text);
+}
+```
+
+```js
+function isPostcode(text) {
+  return /^\d{4}$/.test(text);
+}
+```
+
+```js
+return ["1207", "12077", "120", "12a7", " 1207", "4000"].map(isPostcode);
+```
+
+</JsCh>
+
+<JsCh ask="Write `hashtags(text)` that returns the hashtags in a post, without the `#`, in lower case and without duplicates, in the order they first appear. A hashtag is `#` followed by one or more letters, digits or underscores.">
+
+```js
+function hashtags(text) {
+  return text.split("#");
+}
+```
+
+```js
+function hashtags(text) {
+  const tags = [...text.matchAll(/#(\w+)/g)].map((m) => m[1].toLowerCase());
+  return [...new Set(tags)];
+}
+```
+
+```js
+return [hashtags("Learning #JavaScript at #TheLoop! #javascript #day_3"), hashtags("no tags here"), hashtags("#a#b #A")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `fill(template, data)` that replaces every `{{name}}` in the template with `data.name` (spaces inside the braces are allowed, like `{{ name }}`). Leave a placeholder unchanged if `data` has no such key.">
+
+```js
+function fill(template, data) {
+  return template.replace("{{name}}", data.name);
+}
+```
+
+```js
+function fill(template, data) {
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (whole, key) => (key in data ? String(data[key]) : whole));
+}
+```
+
+```js
+return [
+  fill("Hi {{name}}, you have {{ count }} messages.", { name: "Rafi", count: 3 }),
+  fill("{{a}}{{a}} {{b}}", { a: "x" }),
+  fill("Total: {{total}}", { total: 0 }),
+];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `\\d+` match?", ["One digit", "One or more digits", "A d and a plus", "Any character"], 1, "\\d is a digit, + means one or more."],
+  ["What do `^` and `$` do in `/^\\d{4}$/`?", ["Nothing", "Make the whole text match exactly, from start to end", "Match a caret and a dollar sign", "Make it global"], 1, "Without them, 4 digits anywhere inside a longer text would match."],
+  ["What does the `g` flag change for `replace`?", ["Ignore case", "Replace every match, not just the first", "Match across lines", "Nothing"], 1, "Without g only the first match is replaced."],
+  ["How do you read a named group called `year` from a match `m`?", ["`m.year`", "`m.groups.year`", "`m[year]`", "`m.named.year`"], 1, "Named groups live in m.groups."],
+  ["Which is a bad idea?", ["Checking a postcode with a regex", "Parsing nested HTML with a regex", "Splitting on commas or spaces with a regex", "Finding hashtags with a regex"], 1, "Nested structures need a real parser, like DOMParser."],
+]} />
+
+## Exercises
+
+### 1. Phone tidy-up
+Write a function that accepts phone numbers typed in many ways (`01711 123456`, `+880 1711-123456`, `(01711) 123-456`) and returns them all as `+8801711123456`, or `null` if it isn't a valid Bangladeshi mobile number.
+
+### 2. Log analyser
+Given a multi-line server log, use `matchAll` with named groups to count requests per status code, find the slowest request (lines end in `123ms`), and list every IP address that got a 404.
+
+### 3. Markdown to HTML
+Write a tiny converter that turns `**bold**`, `*italic*`, `` `code` `` and `[text](url)` into HTML tags with `replace` and functions. Make sure `**` is handled before `*`. Then think about what could go wrong if the text comes from a user (station P7).

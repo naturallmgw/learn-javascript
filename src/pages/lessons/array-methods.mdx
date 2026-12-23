@@ -1,0 +1,317 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Array methods"
+track: b
+module: b4
+meta: "about 55 minutes · forEach, map and filter · reduce · find and findIndex · some and every · sort and compare functions · flat and flatMap · toSorted and other copying methods · chaining · 6 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Most loops over arrays fall into a few patterns: change every item, keep some items, find one item, or add them all up. JavaScript has a method for each, and chaining them turns a page of loops into a few readable lines. This is one of the most useful stations on the map."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b4-mapfilterreduce" wide caption="The big three. <code>map</code> turns each item into a new one, <code>filter</code> keeps the items that pass a test, and <code>reduce</code> combines all the items into a single value." />
+
+## The callback
+
+Every method here takes a **callback**: a function you give it, which it calls once for each item. The callback receives the item, its index and the whole array, in that order. Usually you only need the item:
+
+```js
+[10, 20, 30].forEach((item, index, array) => {
+  console.log(index, item);
+});
+```
+
+## map: change every item
+
+`map` returns a **new array of the same length**, with each item replaced by whatever your callback returns.
+
+<Js title="map">
+
+```js
+const prices = [120, 80, 250];
+const withVat = prices.map((p) => Math.round(p * 1.15));
+console.log(withVat);
+
+const names = ["ayesha", "rafi", "maya"];
+console.log(names.map((n) => n[0].toUpperCase() + n.slice(1)));
+
+const users = [{ name: "Ayesha", age: 19 }, { name: "Rafi", age: 22 }];
+console.log(users.map((u) => u.name));
+console.log(users.map((u, i) => `${i + 1}. ${u.name}`));
+console.log(prices);  // the original is untouched
+```
+
+</Js>
+
+## filter: keep some items
+
+`filter` returns a new array with only the items for which the callback returns something truthy.
+
+<Js title="filter">
+
+```js
+const scores = [45, 82, 67, 91, 38, 76];
+console.log(scores.filter((s) => s >= 60));
+console.log(scores.filter((s) => s < 60).length, "failed");
+
+const products = [
+  { name: "Tea", price: 120, inStock: true },
+  { name: "Coffee", price: 450, inStock: false },
+  { name: "Juice", price: 90, inStock: true },
+];
+console.log(products.filter((p) => p.inStock && p.price < 100));
+
+const words = ["apple", "", "banana", null, "cherry"];
+console.log(words.filter(Boolean));   // a neat trick: drop falsy values
+```
+
+</Js>
+
+## find, findIndex, some and every
+
+When you need **one** item or a yes/no answer, these stop as soon as they know:
+
+- `find(cb)` returns the first item that passes, or `undefined`.
+- `findIndex(cb)` returns its index, or `-1`. (`findLast` and `findLastIndex` search from the end.)
+- `some(cb)` is true if **at least one** item passes.
+- `every(cb)` is true if **all** items pass (and true for an empty array).
+
+<Js title="Finding and testing">
+
+```js
+const users = [
+  { id: 1, name: "Ayesha", admin: false },
+  { id: 2, name: "Rafi", admin: true },
+  { id: 3, name: "Maya", admin: false },
+];
+console.log(users.find((u) => u.id === 3));
+console.log(users.find((u) => u.id === 99));
+console.log(users.findIndex((u) => u.name === "Rafi"));
+console.log(users.some((u) => u.admin));
+console.log(users.every((u) => u.name.length > 3));
+```
+
+</Js>
+
+## reduce: boil it down
+
+`reduce(callback, start)` walks the array carrying an **accumulator**. The callback receives the accumulator so far and the current item, and returns the new accumulator. The final accumulator is the result. It's the most general method: sums, counts, maximums, groupings, even building objects.
+
+<Js title="reduce">
+
+```js
+const cart = [
+  { item: "Tea", price: 120, qty: 2 },
+  { item: "Rice", price: 80, qty: 5 },
+  { item: "Oil", price: 190, qty: 1 },
+];
+
+const total = cart.reduce((sum, line) => sum + line.price * line.qty, 0);
+console.log("total", total);
+
+const most = cart.reduce((best, line) => (line.qty > best.qty ? line : best));
+console.log("most bought", most.item);
+
+const words = ["the", "cat", "and", "the", "hat"];
+const counts = words.reduce((acc, w) => {
+  acc[w] = (acc[w] ?? 0) + 1;
+  return acc;
+}, {});
+console.log(counts);
+```
+
+</Js>
+
+Always pass the starting value (the `0` and `{}` above). Without it, `reduce` uses the first item as the start, which breaks on empty arrays. And if a `reduce` gets hard to read, a plain `for...of` loop is a perfectly good choice.
+
+## sort and compare functions
+
+`sort` takes a **compare function** `(a, b) => number`. Return a negative number if `a` should come first, positive if `b` should, and 0 if they're equal. For numbers, `a - b` sorts small to large:
+
+<Js title="Sorting properly">
+
+```js
+const nums = [10, 1, 100, 25];
+console.log([...nums].sort());                 // as text: wrong for numbers
+console.log([...nums].sort((a, b) => a - b)); // ascending
+console.log([...nums].sort((a, b) => b - a)); // descending
+
+const people = [
+  { name: "Maya", age: 30 },
+  { name: "Ayesha", age: 19 },
+  { name: "Rafi", age: 30 },
+];
+// by age, then by name for ties
+people.sort((a, b) => a.age - b.age || a.name.localeCompare(b.name));
+console.log(people.map((p) => `${p.name} ${p.age}`));
+
+// toSorted returns a sorted copy and leaves the original alone
+const original = [3, 1, 2];
+console.log(original.toSorted((a, b) => a - b), original);
+```
+
+</Js>
+
+`sort`, `reverse` and `splice` **change** the array. Their newer twins `toSorted`, `toReversed` and `toSpliced`, plus `with(index, value)`, return a changed **copy**. Prefer the copying versions when the array came from someone else.
+
+## flat and flatMap
+
+```js
+[[1, 2], [3], [4, 5]].flat();         // [1, 2, 3, 4, 5]
+[1, [2, [3, [4]]]].flat(Infinity);    // [1, 2, 3, 4]
+["a b", "c d"].flatMap((s) => s.split(" ")); // ["a", "b", "c", "d"]
+```
+
+`flatMap` is `map` followed by `flat()`. Returning an empty array from its callback drops an item, so it can filter and map in one pass.
+
+## Chaining
+
+Because `map`, `filter` and friends return arrays, you can chain them into a **pipeline**, reading top to bottom like a recipe:
+
+<Js title="A report in one chain">
+
+```js
+const orders = [
+  { customer: "Ayesha", total: 1200, status: "paid" },
+  { customer: "Rafi", total: 300, status: "cancelled" },
+  { customer: "Maya", total: 850, status: "paid" },
+  { customer: "Tom", total: 2400, status: "paid" },
+  { customer: "Nusrat", total: 640, status: "pending" },
+];
+
+const report = orders
+  .filter((o) => o.status === "paid")
+  .toSorted((a, b) => b.total - a.total)
+  .map((o) => `${o.customer.padEnd(8)} ${o.total.toLocaleString()} taka`);
+
+console.log(report.join("\n"));
+
+const revenue = orders
+  .filter((o) => o.status === "paid")
+  .reduce((sum, o) => sum + o.total, 0);
+console.log("Revenue:", revenue);
+```
+
+</Js>
+
+Each step makes a new array, which costs a little memory. For the sizes most apps handle (thousands of items) that's nothing; clarity wins. For millions of items, a single loop can be worth it.
+
+<Callout kind="warn" title="forEach doesn't return anything">
+<code>forEach</code> is for side effects such as logging or updating the page. It always returns <code>undefined</code>, and you can't <code>break</code> out of it. If you're building a new array with <code>push</code> inside a <code>forEach</code>, you probably want <code>map</code> or <code>filter</code>. Also, don't pass an <code>async</code> function to <code>forEach</code>; station G4 explains why.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Given `students` (objects with `name` and `score`), make `passed`: the names of students who scored 50 or more, in alphabetical order. Use a chain of array methods.">
+
+```js
+const students = [
+  { name: "Rafi", score: 72 },
+  { name: "Ayesha", score: 91 },
+  { name: "Tom", score: 38 },
+  { name: "Maya", score: 50 },
+  { name: "Nusrat", score: 49 },
+];
+const passed = students;
+```
+
+```js
+const students = [
+  { name: "Rafi", score: 72 },
+  { name: "Ayesha", score: 91 },
+  { name: "Tom", score: 38 },
+  { name: "Maya", score: 50 },
+  { name: "Nusrat", score: 49 },
+];
+const passed = students
+  .filter((s) => s.score >= 50)
+  .map((s) => s.name)
+  .toSorted();
+```
+
+```js
+return passed;
+```
+
+</JsCh>
+
+<JsCh ask="Write `groupByCity(people)` with `reduce`. It returns an object whose keys are cities and whose values are arrays of names, in the order they appear.">
+
+```js
+function groupByCity(people) {
+  return people.reduce((acc, p) => acc, {});
+}
+```
+
+```js
+function groupByCity(people) {
+  return people.reduce((acc, p) => {
+    (acc[p.city] ??= []).push(p.name);
+    return acc;
+  }, {});
+}
+```
+
+```js
+return groupByCity([
+  { name: "Ayesha", city: "Dhaka" },
+  { name: "Rafi", city: "Sylhet" },
+  { name: "Maya", city: "Dhaka" },
+  { name: "Tom", city: "Khulna" },
+  { name: "Lee", city: "Sylhet" },
+]);
+```
+
+</JsCh>
+
+<JsCh ask="Write `stats(nums)` that returns an object `{ min, max, mean }` for an array of numbers, using array methods (no loops). The mean is rounded to 2 decimals as a number. For an empty array return `null`.">
+
+```js
+function stats(nums) {
+  return { min: 0, max: 0, mean: 0 };
+}
+```
+
+```js
+function stats(nums) {
+  if (nums.length === 0) return null;
+  const sum = nums.reduce((a, b) => a + b, 0);
+  return {
+    min: Math.min(...nums),
+    max: Math.max(...nums),
+    mean: Math.round((sum / nums.length) * 100) / 100,
+  };
+}
+```
+
+```js
+return [stats([3, 9, 4]), stats([10]), stats([-2, 2, 7.5]), stats([])];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `[1, 2, 3].map((n) => n * 2)` return?", ["`[2, 4, 6]`", "`12`", "`[1, 2, 3]`", "`undefined`"], 0, "map makes a new array from what the callback returns."],
+  ["Which method returns the first matching item itself?", ["filter", "find", "some", "findIndex"], 1, "filter returns an array of all matches; find returns the first item."],
+  ["What does `[].every((x) => x > 100)` return?", ["false", "true", "undefined", "an error"], 1, "There's no item that fails, so every is true for an empty array."],
+  ["What is the correct way to sort numbers from small to large?", ["`nums.sort()`", "`nums.sort((a, b) => a - b)`", "`nums.sort((a, b) => a > b)`", "`nums.order()`"], 1, "The compare function must return a number, negative when a comes first."],
+  ["Which of these changes the original array?", ["map", "filter", "sort", "toSorted"], 2, "sort sorts in place; toSorted returns a sorted copy."],
+]} />
+
+## Exercises
+
+### 1. Gradebook
+Given an array of `{ name, marks: [..] }`, produce an array of `{ name, average, grade }` sorted by average, highest first, using `map`, `reduce` and `toSorted`. Then list everyone with at least one mark under 40 using `filter` and `some`.
+
+### 2. Write your own
+Implement `myMap(arr, fn)`, `myFilter(arr, fn)` and `myReduce(arr, fn, start)` with plain loops. Test that they give the same results as the built-in methods, including the index argument.
+
+### 3. Shopping analysis
+Given a list of purchases `{ date: "2026-12-01", category, amount }`, work out: total spending per category (an object), the most expensive single purchase, the average purchase, and whether any purchase was over 10,000. One chain or one `reduce` per question.

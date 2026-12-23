@@ -1,0 +1,309 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Objects in depth"
+track: b
+module: b6
+meta: "about 45 minutes · computed keys · getters and setters · property descriptors · freeze, seal and preventExtensions · Object.assign and fromEntries · shallow and deep copies · comparing objects · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Station R10 showed objects as simple bags of named values. They have more to them: properties can be computed on the fly, guarded by setters, hidden from loops, made read-only, or locked down completely. Learn the tools that let you build objects that protect their own data, and the right ways to copy and compare them."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b6-descriptor" wide caption="Behind every property is a small record of settings called its descriptor. Most of the time all three switches are on; freezing an object turns them off." />
+
+## Computed keys
+
+Square brackets inside an object literal let the key be any expression:
+
+```js
+const field = "colour";
+const i = 3;
+const item = {
+  [field]: "red",              // colour: "red"
+  [`size_${i}`]: "large",      // size_3: "large"
+  [field.toUpperCase()]: true, // COLOUR: true
+};
+```
+
+This is handy when the key comes from data, such as the `name` of a form field.
+
+## Getters and setters
+
+A **getter** is a property that runs a function when you read it. A **setter** runs a function when you assign to it. From the outside they look like plain properties:
+
+<Js title="get and set">
+
+```js
+const temperature = {
+  celsius: 25,
+  get fahrenheit() {
+    return this.celsius * 9 / 5 + 32;
+  },
+  set fahrenheit(f) {
+    this.celsius = (f - 32) * 5 / 9;
+  },
+};
+
+console.log(temperature.fahrenheit);   // computed on read
+temperature.fahrenheit = 212;          // runs the setter
+console.log(temperature.celsius);
+
+const person = {
+  first: "Ayesha",
+  last: "Rahman",
+  get fullName() { return `${this.first} ${this.last}`; },
+};
+console.log(person.fullName);
+```
+
+</Js>
+
+Getters are good for values worked out from others (so they can never get out of step), and setters for checking a value before storing it:
+
+<Js title="A setter that checks">
+
+```js
+const account = {
+  _age: 0,
+  get age() { return this._age; },
+  set age(value) {
+    if (!Number.isInteger(value) || value < 0) {
+      throw new RangeError(`Invalid age: ${value}`);
+    }
+    this._age = value;
+  },
+};
+
+account.age = 30;
+console.log(account.age);
+try {
+  account.age = -5;
+} catch (e) {
+  console.log(e.name, e.message);
+}
+```
+
+</Js>
+
+The underscore in `_age` is only a naming habit meaning "please don't touch". Classes (station B8) have truly private `#fields`.
+
+## Property descriptors
+
+Every property has a **descriptor** with these settings:
+
+- `value`: what it holds (or `get`/`set` functions instead, for an accessor property)
+- `writable`: can it be assigned a new value?
+- `enumerable`: does it show up in `Object.keys`, `for...in`, spread and `JSON.stringify`?
+- `configurable`: can it be deleted, or its settings changed?
+
+Properties made the normal way have all three switches on. `Object.defineProperty` lets you set them yourself, and they all default to **off** when you do:
+
+<Js title="defineProperty">
+
+```js
+const product = { name: "Tea" };
+Object.defineProperty(product, "id", {
+  value: "TEA-001",
+  enumerable: false,   // hidden from keys and JSON
+  writable: false,     // read-only
+});
+
+console.log(product.id);
+console.log(Object.keys(product), JSON.stringify(product));
+console.log(Object.getOwnPropertyDescriptor(product, "id"));
+console.log(Object.getOwnPropertyDescriptor(product, "name"));
+
+try {
+  product.id = "HACKED";
+} catch (e) {
+  console.log(e.name + ":", e.message);
+}
+```
+
+</Js>
+
+You won't write `defineProperty` often, but it explains a lot: built-in methods like `Array.prototype.map` are non-enumerable, which is why they don't show up when you loop over an array.
+
+## Locking objects
+
+Three levels of protection, from mild to strict:
+
+| | add properties | delete properties | change values |
+|---|---|---|---|
+| `Object.preventExtensions(o)` | no | yes | yes |
+| `Object.seal(o)` | no | no | yes |
+| `Object.freeze(o)` | no | no | no |
+
+<Js title="freeze">
+
+```js
+const CONFIG = Object.freeze({
+  apiUrl: "https://api.example.com",
+  retries: 3,
+  colours: ["red", "green"],
+});
+
+try { CONFIG.retries = 99; } catch (e) { console.log("change:", e.message); }
+try { CONFIG.debug = true; } catch (e) { console.log("add:", e.message); }
+console.log(Object.isFrozen(CONFIG), CONFIG.retries);
+
+CONFIG.colours.push("blue");     // freeze is shallow!
+console.log(CONFIG.colours);
+```
+
+</Js>
+
+In strict mode (which includes modules and this site's labs), changing a frozen object throws; in sloppy mode it silently does nothing. And like spread, `freeze` is **shallow**: objects inside a frozen object can still change. A small recursive `deepFreeze` fixes that (it's challenge 3).
+
+## Copying objects
+
+| Way | Depth | Notes |
+|---|---|---|
+| `{ ...obj }` | shallow | the usual choice |
+| `Object.assign({}, obj)` | shallow | older; also merges into an existing object |
+| `structuredClone(obj)` | deep | copies nested objects, Maps, Sets, Dates; not functions |
+| `JSON.parse(JSON.stringify(obj))` | deep | old trick; loses Dates, undefined, Maps and functions |
+
+Station B15 compares the deep options in detail.
+
+`Object.entries` and `Object.fromEntries` together let you transform an object as if it were an array:
+
+```js
+const prices = { tea: 120, rice: 80, oil: 190 };
+const discounted = Object.fromEntries(
+  Object.entries(prices)
+    .filter(([, p]) => p > 100)
+    .map(([k, p]) => [k, p * 0.9]),
+);
+// { tea: 108, oil: 171 }
+```
+
+## Comparing objects
+
+`===` on two objects asks "are these the same object in memory?". Two separate objects with identical contents are not `===`. To compare contents you have to look inside:
+
+<Js title="Equal contents">
+
+```js
+const a = { x: 1, y: 2 };
+const b = { x: 1, y: 2 };
+console.log(a === b, a === a);
+
+function shallowEqual(p, q) {
+  const kp = Object.keys(p), kq = Object.keys(q);
+  return kp.length === kq.length && kp.every((k) => Object.hasOwn(q, k) && p[k] === q[k]);
+}
+console.log(shallowEqual(a, b));
+console.log(shallowEqual(a, { x: 1, y: 3 }));
+console.log(shallowEqual({ list: [1] }, { list: [1] }));   // nested arrays differ
+```
+
+</Js>
+
+A full **deep** equality check walks into nested objects too. Libraries such as Lodash's `isEqual` handle all the edge cases; test frameworks use one for `expect(a).toEqual(b)` (station P5).
+
+<Callout kind="deep" title="Property order">
+Object keys come out in a set order: integer-like keys first, in ascending number order, then string keys in the order they were added, then symbols. That's why <code>Object.keys(&#123; b: 1, 2: 1, a: 1, 1: 1 &#125;)</code> gives <code>["1", "2", "b", "a"]</code>. If order matters to your program, a Map is more predictable.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Create `rect` with `width: 4` and `height: 3`, plus getters `area` and `perimeter` that are always worked out from the current width and height.">
+
+```js
+const rect = { width: 4, height: 3, area: 12, perimeter: 14 };
+```
+
+```js
+const rect = {
+  width: 4,
+  height: 3,
+  get area() { return this.width * this.height; },
+  get perimeter() { return 2 * (this.width + this.height); },
+};
+```
+
+```js
+const first = [rect.area, rect.perimeter];
+rect.width = 10;
+return [first, rect.area, rect.perimeter];
+```
+
+</JsCh>
+
+<JsCh ask="Write `pick(obj, keys)` that returns a new object with only the listed keys (skip keys the object doesn't have), and `omit(obj, keys)` that returns a new object without them. Use `Object.entries` and `Object.fromEntries`.">
+
+```js
+function pick(obj, keys) {
+  return obj;
+}
+function omit(obj, keys) {
+  return obj;
+}
+```
+
+```js
+function pick(obj, keys) {
+  return Object.fromEntries(Object.entries(obj).filter(([k]) => keys.includes(k)));
+}
+function omit(obj, keys) {
+  return Object.fromEntries(Object.entries(obj).filter(([k]) => !keys.includes(k)));
+}
+```
+
+```js
+const u = { id: 7, name: "Maya", password: "secret", email: "m@x.com" };
+return [pick(u, ["id", "name", "phone"]), omit(u, ["password"]), u];
+```
+
+</JsCh>
+
+<JsCh ask="Write `deepFreeze(obj)` that freezes an object and every object or array inside it, at any depth, and returns the object.">
+
+```js
+function deepFreeze(obj) {
+  return Object.freeze(obj);
+}
+```
+
+```js
+function deepFreeze(obj) {
+  for (const value of Object.values(obj)) {
+    if (value !== null && typeof value === "object") deepFreeze(value);
+  }
+  return Object.freeze(obj);
+}
+```
+
+```js
+const cfg = deepFreeze({ a: 1, list: [1, { b: 2 }], inner: { deep: { c: 3 } } });
+return [Object.isFrozen(cfg), Object.isFrozen(cfg.list), Object.isFrozen(cfg.list[1]), Object.isFrozen(cfg.inner.deep)];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does a getter do?", ["Stores a value", "Runs a function when the property is read", "Runs when the object is created", "Deletes the property"], 1, "It looks like a property from outside but is computed each time."],
+  ["Which descriptor setting hides a property from `Object.keys` and `JSON.stringify`?", ["writable: false", "enumerable: false", "configurable: false", "value: undefined"], 1, "Non-enumerable properties are skipped by loops, keys, spread and JSON."],
+  ["After `Object.freeze(o)`, can you change `o.list.push(1)` if `list` is an array?", ["No", "Yes, freeze is shallow", "Only in sloppy mode", "Only with defineProperty"], 1, "The array inside is a separate object that isn't frozen."],
+  ["Which makes a deep copy that keeps Dates as Dates?", ["`{ ...obj }`", "`Object.assign({}, obj)`", "`structuredClone(obj)`", "`JSON.parse(JSON.stringify(obj))`"], 2, "structuredClone copies nested data and understands Dates, Maps and Sets."],
+  ["`Object.seal(o)` lets you...", ["add new properties", "delete properties", "change existing values", "nothing at all"], 2, "Sealed objects can't gain or lose properties, but values can change."],
+]} />
+
+## Exercises
+
+### 1. Bank balance guard
+Make an object with a private-by-convention `_balance`, a getter `balance`, and methods `deposit` and `withdraw` that throw a `RangeError` for negative amounts or overdrafts. Then use `Object.defineProperty` to make `_balance` non-enumerable so it doesn't show in `JSON.stringify`.
+
+### 2. Deep equal
+Write `deepEqual(a, b)` that compares numbers, strings, booleans, null, arrays and plain objects to any depth. Test it with at least eight pairs, including arrays of objects and objects with keys in a different order.
+
+### 3. Read-only views
+Write `readOnly(obj)` that returns a frozen deep copy, so callers can read it but nothing they do can change the original or the copy. Which copying method from the table should it use?

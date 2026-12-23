@@ -44,7 +44,7 @@ h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -.01em; }
 .top nav a:hover { background: var(--panel2); }
 .top nav i { font-style: normal; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--lc); color: #fff; font-size: 12px; font-weight: 800; }
 .top nav a[style*="--x"] i { color: #1b1d22; }
-@media (max-width: 1080px) { .top nav span { display: none; } .top nav a { padding: 4px; } }
+@media (max-width: 1300px) { .top nav span { display: none; } .top nav a { padding: 4px; } }
 .tgl { flex: none; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line2); background: var(--panel); color: var(--ink); display: grid; place-items: center; cursor: pointer; }
 .tgl svg { width: 19px; height: 19px; }
 [data-theme=light] .sun, [data-theme=dark] .moon { display: none; }

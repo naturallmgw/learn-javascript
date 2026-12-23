@@ -1,0 +1,280 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Scope and hoisting"
+track: b
+module: b1
+meta: "about 45 minutes · global, function and block scope · the scope chain · shadowing · hoisting · the temporal dead zone · var versus let · strict mode · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Where a variable can be seen is called its scope. Getting scope right prevents a whole family of bugs: names that clash, values that leak, variables used before they're ready. Learn the three kinds of scope, how JavaScript looks names up, what hoisting really means, why let and const replaced var, and what strict mode changes."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b1-scopes" wide caption="Each function and each block makes a new scope inside the one around it. Code inside can see names in every scope that surrounds it, but code outside can't see in." />
+
+## Three kinds of scope
+
+1. **Global scope**: names declared at the top level of a script, outside any function. Visible everywhere.
+2. **Function scope**: names declared inside a function, including its parameters. Visible only inside that function.
+3. **Block scope**: names declared with `let`, `const` or `class` inside any pair of curly braces (an `if`, a loop, or a bare `{ }`). Visible only inside that block.
+
+<Js title="Seeing in, seeing out">
+
+```js
+const app = "The Loop";          // global
+
+function start(user) {           // user: function scope
+  let count = 0;                 // function scope
+  if (user) {
+    const msg = `Hi ${user}`;    // block scope
+    count++;
+    console.log(msg, count, app); // sees all three levels
+  }
+  console.log(typeof msg);       // msg doesn't exist out here
+  return count;
+}
+
+console.log(start("Ayesha"));
+console.log(typeof count);       // nor does count
+```
+
+</Js>
+
+`typeof` is used here because it's the one way to mention an undeclared name without an error.
+
+## The scope chain
+
+When code uses a name, JavaScript looks in the current scope first, then the scope around it, and so on outward until it reaches the global scope. This list of scopes is the **scope chain**. If the name isn't found anywhere, you get a `ReferenceError`.
+
+Scope is decided by where code is **written**, not where it's called from. This is called **lexical scope** ("lexical" means "about the text"):
+
+```js
+const level = "global";
+function show() { console.log(level); }
+function other() {
+  const level = "inside other";
+  show();          // logs "global": show was written at the top level
+}
+other();
+```
+
+### Shadowing
+
+A variable in an inner scope can have the same name as one outside. The inner one **shadows** the outer one: inside, you only see the nearest.
+
+<Js title="Shadowing">
+
+```js
+const name = "outer";
+function greet() {
+  const name = "inner";     // shadows the outer name
+  console.log("in greet:", name);
+}
+greet();
+console.log("outside:", name);
+
+for (let i = 0; i < 2; i++) {
+  for (let i = 10; i < 12; i++) {   // a different i!
+    console.log("inner i", i);
+  }
+}
+```
+
+</Js>
+
+Shadowing is legal but often confusing, as the loop shows. Many linters (station P4) warn about it.
+
+## Hoisting
+
+Before running a scope, JavaScript first scans it for declarations and sets up all its names. This is called **hoisting**, as if declarations were hoisted to the top. What you can do with a name before its line depends on how it was declared:
+
+| Declaration | Before its line |
+|---|---|
+| `function f() {}` | fully usable: you can call it |
+| `var x` | exists, holds `undefined` |
+| `let x`, `const x`, `class X` | exists, but using it is a `ReferenceError` |
+
+<Js title="Hoisting in action">
+
+```js
+console.log(double(4));      // works: function declarations are hoisted whole
+
+function double(n) {
+  return n * 2;
+}
+
+console.log(oldStyle);       // undefined, not an error
+var oldStyle = "var";
+
+try {
+  console.log(modern);       // ReferenceError
+} catch (e) {
+  console.log(e.name + ": " + e.message);
+}
+let modern = "let";
+```
+
+</Js>
+
+The stretch between the start of a scope and the line where a `let` or `const` is declared is called the **temporal dead zone**. The variable exists there, but touching it is an error. That's a good thing: it catches the bug of using a value before it's ready, where `var` would quietly hand you `undefined`.
+
+Function **expressions** and arrow functions stored in `const` are not hoisted as functions, because the variable is in its dead zone until its line runs.
+
+## var and why we left it
+
+Before 2015 JavaScript only had `var`, which has two problems:
+
+1. **No block scope.** A `var` inside an `if` or loop belongs to the whole function.
+2. **It's hoisted as `undefined`**, so mistakes go unnoticed.
+
+The best-known bug is a loop that sets up delayed callbacks:
+
+<Js title="var in a loop">
+
+```js
+for (var i = 1; i <= 3; i++) {
+  setTimeout(() => console.log("var:", i), 0);
+}
+
+for (let j = 1; j <= 3; j++) {
+  setTimeout(() => console.log("let:", j), 0);
+}
+```
+
+</Js>
+
+With `var` there's only one `i` for the whole loop, and by the time the callbacks run it is 4. With `let`, each turn of the loop gets a **new** `j`, so each callback remembers its own. (Why the callbacks run later is the Green line's topic; why they "remember" is the next station's.)
+
+Also, at the top level of a classic script, `var` and function declarations become properties of the global object (`window` in a browser), where any other script can overwrite them. `let` and `const` don't.
+
+## Strict mode
+
+Strict mode turns some silent mistakes into errors. You switch it on with `"use strict";` at the top of a file or function, but you rarely need to: **modules and classes are always strict**, and so is every lab on this site.
+
+<Js title="Without strict mode" mode="sloppy">
+
+```js
+function setScore() {
+  scroe = 10;          // typo: in sloppy mode this creates a global variable!
+}
+setScore();
+console.log(typeof scroe, scroe);
+```
+
+</Js>
+
+In strict mode the same typo is a `ReferenceError`, which is what you want. Strict mode also stops `this` being the global object in plain function calls (station B3), and forbids a few confusing old features.
+
+<Callout kind="deep" title="Why hoisting exists">
+The engine reads a whole scope before running it, so it knows every name declared there, and functions can call each other in any order. That's handy for function declarations. The temporal dead zone is the language making sure you only see values that actually exist.
+</Callout>
+
+## Challenges
+
+<JsCh ask="This function should count the vowels in a word, but it uses a variable outside its own scope by mistake, so calling it twice gives wrong answers. Fix it so each call starts from 0.">
+
+```js
+let count = 0;
+function vowels(word) {
+  for (const ch of word.toLowerCase()) {
+    if ("aeiou".includes(ch)) count++;
+  }
+  return count;
+}
+```
+
+```js
+function vowels(word) {
+  let count = 0;
+  for (const ch of word.toLowerCase()) {
+    if ("aeiou".includes(ch)) count++;
+  }
+  return count;
+}
+```
+
+```js
+return [vowels("banana"), vowels("sky"), vowels("Education")];
+```
+
+</JsCh>
+
+<JsCh ask="Make `makeButtons()` return an array of 3 functions, where calling the first returns `Button 1`, the second `Button 2` and the third `Button 3`. The starting code uses `var`; one word fixes it.">
+
+```js
+function makeButtons() {
+  const buttons = [];
+  for (var i = 1; i <= 3; i++) {
+    buttons.push(() => `Button ${i}`);
+  }
+  return buttons;
+}
+```
+
+```js
+function makeButtons() {
+  const buttons = [];
+  for (let i = 1; i <= 3; i++) {
+    buttons.push(() => `Button ${i}`);
+  }
+  return buttons;
+}
+```
+
+```js
+return makeButtons().map((f) => f());
+```
+
+</JsCh>
+
+<JsCh ask="Predict, then fill in `answers` with what each `console.log` in the comment would print, as strings, in order. Use `ReferenceError` for a line that would throw.">
+
+```js
+// let x = "global";
+// function test() {
+//   console.log(x);      // (1)
+//   if (true) {
+//     let x = "block";
+//     console.log(x);    // (2)
+//   }
+//   console.log(x);      // (3)
+// }
+// test();
+// console.log(y);        // (4) where y was never declared
+const answers = ["", "", "", ""];
+```
+
+```js
+const answers = ["global", "block", "global", "ReferenceError"];
+```
+
+```js
+return answers;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A `const` declared inside an `if` block is visible...", ["everywhere in the function", "only inside that block", "everywhere in the file", "only after the if ends"], 1, "let and const are block-scoped."],
+  ["What is lexical scope?", ["Scope decided by where a function is called", "Scope decided by where code is written", "Scope that only applies to strings", "The global scope"], 1, "A function sees the variables around where it was defined."],
+  ["What does `console.log(a); var a = 5;` print?", ["5", "undefined", "ReferenceError", "null"], 1, "var is hoisted and starts as undefined."],
+  ["What does `console.log(b); let b = 5;` do?", ["prints undefined", "prints 5", "throws a ReferenceError", "prints null"], 2, "b is in its temporal dead zone until its line runs."],
+  ["Why do labs and modules catch `scroe = 10` (a typo) as an error?", ["Because they're in strict mode", "Because of hoisting", "Because of shadowing", "They don't"], 0, "In sloppy mode assigning to an undeclared name creates a global; strict mode makes it a ReferenceError."],
+]} />
+
+## Exercises
+
+### 1. Scope map
+Take a 30-line program you wrote earlier (your contact book from R10 works) and draw its scopes as nested boxes, writing each variable in the box where it's declared. Are there any variables in a wider scope than they need? Move them in.
+
+### 2. Hoisting quiz
+Write five tiny snippets that each use a name before its declaration: a function declaration, a function expression in `const`, an arrow function, a `var` and a `class`. Predict what each does, then run them.
+
+### 3. Why not var
+Find some older JavaScript online (a 2012 tutorial, or the source of an old jQuery plugin) and rewrite a 20-line part of it with `let` and `const`. Did any variable need to move into a block?

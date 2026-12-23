@@ -1,0 +1,307 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "The this keyword"
+track: b
+module: b3
+meta: "about 45 minutes · how a call sets this · methods · losing this in callbacks · call, apply and bind · arrow functions · this in classes and event handlers · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Inside a function, this usually means the object the function belongs to. Usually. Unlike other variables, this is not decided by where a function is written but by how it is called, which is why it confuses everyone at first. Learn the five rules, the classic bug of the lost this, and the three ways to fix it."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b3-this" wide caption="The same function can get a different <code>this</code> each time, depending on the call. Learn these five cases and <code>this</code> stops being a mystery." />
+
+## Rule 1: called with a dot, this is the object before the dot
+
+```js
+const user = {
+  name: "Ayesha",
+  greet() {
+    return `Hi, I'm ${this.name}`;
+  },
+};
+user.greet();   // "Hi, I'm Ayesha": this is user
+```
+
+`this` is how a method reaches the object it was called on. Because it's decided at the time of the call, one function can serve many objects:
+
+<Js title="One function, many objects">
+
+```js
+function describe() {
+  return `${this.name} costs ${this.price}`;
+}
+const tea = { name: "Tea", price: 120, describe };
+const rice = { name: "Rice", price: 80, describe };
+console.log(tea.describe());
+console.log(rice.describe());
+console.log(tea.describe === rice.describe);   // the very same function
+```
+
+</Js>
+
+## Rule 2: called bare, this is undefined
+
+If you call a function without a dot in front, there's no object, so `this` is `undefined` in strict mode (in old sloppy mode it falls back to the global object, which is worse: it hides the bug).
+
+This is where everyone gets caught: **taking a method out of its object loses its `this`**.
+
+<Js title="The lost this" expect="error">
+
+```js
+const user = {
+  name: "Ayesha",
+  greet() {
+    return `Hi, I'm ${this.name}`;
+  },
+};
+
+console.log(user.greet());      // fine
+const greet = user.greet;       // just the function, no object attached
+console.log(greet());           // TypeError: this is undefined
+```
+
+</Js>
+
+It happens every time you pass a method as a callback, because the code that later calls it calls it bare:
+
+```js
+setTimeout(user.greet, 100);                  // this is lost
+button.addEventListener("click", user.greet); // this becomes the button!
+[1, 2].map(user.greet);                       // this is lost
+```
+
+## Rule 3: call, apply and bind set this yourself
+
+Every function has three methods for choosing `this` explicitly:
+
+- `fn.call(obj, a, b)` calls `fn` with `this` set to `obj` and the arguments listed.
+- `fn.apply(obj, [a, b])` is the same, with the arguments in an array.
+- `fn.bind(obj)` **doesn't call** `fn`; it returns a new function whose `this` is fixed to `obj` forever.
+
+<Js title="call, apply, bind">
+
+```js
+function introduce(greeting, punctuation) {
+  return `${greeting}, I'm ${this.name}${punctuation}`;
+}
+const rafi = { name: "Rafi" };
+const maya = { name: "Maya" };
+
+console.log(introduce.call(rafi, "Hello", "!"));
+console.log(introduce.apply(maya, ["Hi", "."]));
+
+const rafiIntro = introduce.bind(rafi);
+console.log(rafiIntro("Salaam", "!"));
+console.log(rafiIntro.call(maya, "Hey", "?"));   // bind wins: still Rafi
+
+// fixing the lost this from before
+const user = { name: "Ayesha", greet() { return `Hi, I'm ${this.name}`; } };
+const greet = user.greet.bind(user);
+console.log(greet());
+```
+
+</Js>
+
+`bind` also fixes arguments from the left, which is called partial application: `const hello = introduce.bind(rafi, "Hello")` gives a function that only needs the punctuation.
+
+## Rule 4: new makes a new object
+
+Calling a function with `new` (station B7) or creating an object from a class (B8) makes a fresh object and runs the function with `this` set to it:
+
+```js
+class Point {
+  constructor(x, y) {
+    this.x = x;      // this is the new object
+    this.y = y;
+  }
+}
+const p = new Point(3, 4);
+```
+
+## Rule 5: arrow functions don't have their own this
+
+An arrow function doesn't get a `this` of its own. It uses the `this` of the code around it, just like any other outer variable. That makes arrows perfect for callbacks **inside** methods, and wrong **as** methods:
+
+<Js title="Arrows borrow this">
+
+```js
+const timer = {
+  name: "egg timer",
+  seconds: 0,
+  start() {
+    // the arrow uses start's this, which is timer
+    const id = setInterval(() => {
+      this.seconds++;
+      console.log(`${this.name}: ${this.seconds}s`);
+      if (this.seconds === 3) clearInterval(id);
+    }, 10);
+  },
+};
+timer.start();
+
+const broken = {
+  name: "broken",
+  hello: () => `I am ${this?.name}`,   // arrow as a method: this is not broken
+};
+console.log(broken.hello());
+```
+
+</Js>
+
+Before arrow functions, people wrote `const self = this;` before the callback and used `self` inside. You'll still see that in older code.
+
+## this in classes and event handlers
+
+Class methods follow the same rules, so passing a class method as a callback loses `this` too. Two common fixes:
+
+```js
+class Counter {
+  count = 0;
+  // 1. an arrow function in a class field: this is always the object
+  increment = () => {
+    this.count++;
+  };
+  // 2. a normal method, bound when it's passed
+  reset() { this.count = 0; }
+}
+const c = new Counter();
+button.addEventListener("click", c.increment);          // works
+resetButton.addEventListener("click", () => c.reset()); // wrap it in an arrow
+```
+
+In a DOM event listener written as a normal `function`, `this` is the element the listener was added to (the same as `event.currentTarget`). Most modern code uses `event.currentTarget` and arrow functions instead, so it never has to think about it.
+
+<Callout kind="tip" title="A quick test">
+To work out <code>this</code>, find the line where the function is <b>called</b>, not where it's written. Is it called with <code>new</code>? With <code>call</code>, <code>apply</code> or a bound function? With a dot? Or bare? Is it an arrow? Those questions, in that order, give the answer every time.
+</Callout>
+
+## Challenges
+
+<JsCh ask="`tick` is passed to `repeat` and loses its `this`, so it crashes. Fix the last line (only that line) so `clock.time` ends up as 3.">
+
+```js
+const clock = {
+  time: 0,
+  tick() { this.time++; },
+};
+function repeat(fn, times) {
+  for (let i = 0; i < times; i++) fn();
+}
+repeat(clock.tick, 3);
+```
+
+```js
+const clock = {
+  time: 0,
+  tick() { this.time++; },
+};
+function repeat(fn, times) {
+  for (let i = 0; i < times; i++) fn();
+}
+repeat(clock.tick.bind(clock), 3);
+```
+
+```js
+return clock.time;
+```
+
+</JsCh>
+
+<JsCh ask="Use `call` to run `fullName` once for each person in `people`, collecting the results in `names`. Don't change `fullName` and don't add it to the objects.">
+
+```js
+function fullName(title) {
+  return `${title} ${this.first} ${this.last}`;
+}
+const people = [
+  { first: "Ayesha", last: "Rahman", title: "Dr" },
+  { first: "Rafi", last: "Ahmed", title: "Mr" },
+];
+const names = [];
+```
+
+```js
+function fullName(title) {
+  return `${title} ${this.first} ${this.last}`;
+}
+const people = [
+  { first: "Ayesha", last: "Rahman", title: "Dr" },
+  { first: "Rafi", last: "Ahmed", title: "Mr" },
+];
+const names = people.map((p) => fullName.call(p, p.title));
+```
+
+```js
+return names;
+```
+
+</JsCh>
+
+<JsCh ask="The `scores` method uses a normal function inside `map`, so `this` is lost. Change it so `report()` returns each score with the player's name, like `Maya: 10`.">
+
+```js
+const player = {
+  name: "Maya",
+  points: [10, 20, 5],
+  report() {
+    return this.points.map(function (p) {
+      return `${this.name}: ${p}`;
+    });
+  },
+};
+```
+
+```js
+const player = {
+  name: "Maya",
+  points: [10, 20, 5],
+  report() {
+    return this.points.map((p) => `${this.name}: ${p}`);
+  },
+};
+```
+
+```js
+return player.report();
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["In `shop.open()`, what is `this` inside `open`?", ["the global object", "shop", "open", "undefined"], 1, "Called with a dot, this is the object before the dot."],
+  ["`const f = shop.open; f();` In strict mode, what is `this` inside open?", ["shop", "undefined", "f", "window"], 1, "Called bare, there's no object."],
+  ["What does `bind` do?", ["Calls the function immediately", "Returns a new function with this fixed", "Deletes this", "Makes the function async"], 1, "call and apply call now; bind returns a function for later."],
+  ["Why is an arrow function a bad choice for an object's method?", ["Arrows are slower", "Arrows don't have their own this, so this isn't the object", "Arrows can't return values", "Arrows can't be stored in objects"], 1, "Arrows take this from the surrounding code."],
+  ["Why is an arrow function a good choice for a callback inside a method?", ["It gets the method's this, so this is still the object", "It runs faster", "It binds to the window", "It doesn't need parameters"], 0, "That's exactly where borrowing the outer this helps."],
+]} />
+
+## Exercises
+
+### 1. Five calls
+Write one function `whoAmI() { return this?.label ?? "nobody"; }` and call it five ways so that it returns five different answers: as a method, bare, with `call`, through `bind`, and with `new` (look at what `new` returns).
+
+### 2. Fix the slideshow
+This code should move to the next slide every second but logs `NaN`. Find out why and fix it three different ways (bind, arrow, and a saved variable):
+
+```js
+const slideshow = {
+  index: 0,
+  start() {
+    setInterval(function () {
+      this.index++;
+      console.log(this.index);
+    }, 1000);
+  },
+};
+```
+
+### 3. Borrowing methods
+Array methods work on anything that has a `length` and numbered properties. Use `Array.prototype.map.call` to turn the string `"hello"` into `["H", "E", "L", "L", "O"]`. Then find the modern one-step way (`Array.from` with a mapping function).

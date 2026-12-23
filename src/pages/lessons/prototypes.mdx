@@ -1,0 +1,259 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Prototypes"
+track: b
+module: b7
+meta: "about 45 minutes · the prototype chain · Object.create · prototype versus __proto__ · constructor functions and new · method lookup · own versus inherited properties · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Every JavaScript object has a hidden link to another object, its prototype. When a property is missing, JavaScript follows that link and looks there. This one idea is how arrays get their methods, how classes work underneath, and how JavaScript does inheritance. Learn it once and a lot of the language makes sense."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b7-chain" wide caption="Each object links to its prototype, which links to its own prototype, and so on until <code>null</code>. Looking up a property walks along this chain and stops at the first object that has it." />
+
+## Where do methods come from?
+
+You've called `[1, 2, 3].map(...)` and `"hi".toUpperCase()` many times. But your array doesn't have a `map` property of its own:
+
+<Js title="Borrowed methods">
+
+```js
+const nums = [1, 2, 3];
+console.log(Object.hasOwn(nums, "map"));        // not its own
+console.log(typeof nums.map);                   // yet it works
+console.log(Object.getPrototypeOf(nums) === Array.prototype);
+console.log(Object.hasOwn(Array.prototype, "map"));
+console.log(Object.getPrototypeOf(Array.prototype) === Object.prototype);
+console.log(Object.getPrototypeOf(Object.prototype));
+```
+
+</Js>
+
+`map` lives on `Array.prototype`, a single object shared by every array. Each array links to it, so they all share one copy of each method instead of carrying their own.
+
+## The prototype chain
+
+When you read `obj.prop`:
+
+1. If `obj` has its **own** property `prop`, that's the answer.
+2. Otherwise JavaScript looks at `obj`'s prototype, then that object's prototype, and so on.
+3. If it reaches `null` without finding it, the answer is `undefined`.
+
+**Writing** is different: `obj.prop = value` always creates or changes an own property on `obj` itself, even if the prototype has one with that name. The own one then **shadows** the inherited one.
+
+## Object.create
+
+`Object.create(proto)` makes a new, empty object whose prototype is `proto`. It's the plainest way to see inheritance:
+
+<Js title="Inheritance by hand">
+
+```js
+const animal = {
+  eat() { return `${this.name} is eating`; },
+  describe() { return `${this.name} says ${this.sound()}`; },
+};
+
+const dog = Object.create(animal);
+dog.sound = function () { return "woof"; };
+
+const rex = Object.create(dog);
+rex.name = "Rex";
+
+console.log(rex.describe());     // found on animal, uses this = rex
+console.log(rex.eat());
+console.log(Object.hasOwn(rex, "name"), Object.hasOwn(rex, "eat"));
+console.log("eat" in rex);       // in checks the whole chain
+
+rex.eat = () => "Rex refuses to eat";   // shadow it
+console.log(rex.eat(), "| other dogs:", Object.create(dog).eat.call({ name: "Fido" }));
+```
+
+</Js>
+
+Notice that `this` still works: `describe` lives on `animal`, but it's called as `rex.describe()`, so `this` is `rex` (rule 1 from station B3). The method is shared; the data is per object.
+
+`Object.create(null)` makes an object with **no** prototype at all, not even `Object.prototype`. It's occasionally used for plain dictionaries, since nothing like `toString` can be inherited by accident.
+
+## prototype and __proto__
+
+Two similar names cause a lot of confusion:
+
+- **`Object.getPrototypeOf(obj)`** (or the old `obj.__proto__`) is an object's actual link: the object it inherits from.
+- **`SomeFunction.prototype`** is an ordinary property that functions have. It is **not** the function's own prototype; it's the object that will become the prototype of objects made with `new SomeFunction()`.
+
+So `Object.getPrototypeOf([])` is `Array.prototype`: the array's link points to the `prototype` property of the `Array` function. Use `Object.getPrototypeOf` and `Object.setPrototypeOf` in your own code; `__proto__` is kept only for old websites.
+
+## Constructor functions and new
+
+Before `class` existed (2015), this is how JavaScript made many objects of one kind. Any normal function can be called with `new`:
+
+<Js title="new, by hand">
+
+```js
+function Player(name) {
+  // new creates {} with prototype Player.prototype, and runs this function with this = {}
+  this.name = name;
+  this.score = 0;
+}
+Player.prototype.addPoints = function (n) {
+  this.score += n;
+  return this;
+};
+Player.prototype.toString = function () {
+  return `${this.name}: ${this.score}`;
+};
+
+const a = new Player("Ayesha");
+const b = new Player("Rafi");
+a.addPoints(10).addPoints(5);
+console.log(String(a), String(b));
+console.log(a.addPoints === b.addPoints);           // shared
+console.log(Object.getPrototypeOf(a) === Player.prototype);
+console.log(a instanceof Player, a.constructor === Player);
+```
+
+</Js>
+
+`new Player("Ayesha")` does four things:
+
+1. Creates a new empty object.
+2. Sets its prototype to `Player.prototype`.
+3. Runs `Player` with `this` set to the new object.
+4. Returns the new object (unless the function returns an object of its own).
+
+You can write those steps yourself, which is a good way to check you understand them:
+
+```js
+function myNew(Fn, ...args) {
+  const obj = Object.create(Fn.prototype);
+  const result = Fn.apply(obj, args);
+  return result !== null && typeof result === "object" ? result : obj;
+}
+```
+
+## Inheriting from another constructor
+
+To make `Dog` inherit from `Animal` the old way, you link the prototypes and call the parent constructor:
+
+```js
+function Animal(name) { this.name = name; }
+Animal.prototype.eat = function () { return `${this.name} eats`; };
+
+function Dog(name) {
+  Animal.call(this, name);                     // run the parent's setup
+}
+Object.setPrototypeOf(Dog.prototype, Animal.prototype);  // link the chains
+Dog.prototype.bark = function () { return "woof"; };
+
+const d = new Dog("Rex");
+d.eat();   // "Rex eats", found two links up
+```
+
+This is exactly what `class Dog extends Animal` does for you, with much nicer syntax. The next station uses classes; now you know what's underneath them.
+
+<Callout kind="warn" title="Don't change built-in prototypes">
+You <i>can</i> add methods to <code>Array.prototype</code> or <code>String.prototype</code>, and old libraries did. Don't: every array on the page gets your method, it can clash with a future built-in method of the same name, and it once delayed the adding of <code>Array.prototype.includes</code> because a popular library had already used the name <code>contains</code>.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Using `Object.create`, make `cat` inherit from `animal` and give `cat` its own `sound` of `meow` and `name` of `Tom`, so that `cat.speak()` returns `Tom says meow`. Don't put a `speak` method on `cat`.">
+
+```js
+const animal = {
+  speak() { return `${this.name} says ${this.sound}`; },
+};
+const cat = {};
+```
+
+```js
+const animal = {
+  speak() { return `${this.name} says ${this.sound}`; },
+};
+const cat = Object.create(animal);
+cat.name = "Tom";
+cat.sound = "meow";
+```
+
+```js
+return [cat.speak(), Object.hasOwn(cat, "speak"), Object.getPrototypeOf(cat) === animal];
+```
+
+</JsCh>
+
+<JsCh ask="Write `ownAndInherited(obj)` that returns `{ own: [...], inherited: [...] }`: the names of the object's own enumerable properties, and of the enumerable properties it gets from its prototype chain, each list sorted. (`for...in` visits both; `Object.hasOwn` tells them apart.)">
+
+```js
+function ownAndInherited(obj) {
+  return { own: Object.keys(obj), inherited: [] };
+}
+```
+
+```js
+function ownAndInherited(obj) {
+  const own = [], inherited = [];
+  for (const key in obj) (Object.hasOwn(obj, key) ? own : inherited).push(key);
+  return { own: own.sort(), inherited: inherited.sort() };
+}
+```
+
+```js
+const base = { colour: "red", size: 1 };
+const mid = Object.create(base); mid.shape = "round";
+const top = Object.create(mid); top.name = "ball"; top.size = 2;
+return [ownAndInherited(top), ownAndInherited(base)];
+```
+
+</JsCh>
+
+<JsCh ask="Write a constructor function `Vector(x, y)` (no class), with methods `add(other)` (returns a new Vector) and `length()` on `Vector.prototype`.">
+
+```js
+function Vector(x, y) {
+  this.x = x;
+  this.y = y;
+  this.add = function (o) { return { x: this.x + o.x, y: this.y + o.y }; };
+}
+```
+
+```js
+function Vector(x, y) {
+  this.x = x;
+  this.y = y;
+}
+Vector.prototype.add = function (o) { return new Vector(this.x + o.x, this.y + o.y); };
+Vector.prototype.length = function () { return Math.hypot(this.x, this.y); };
+```
+
+```js
+const v = new Vector(3, 4).add(new Vector(1, -1));
+return [v.x, v.y, new Vector(3, 4).length(), v instanceof Vector, Object.hasOwn(v, "add"), typeof Vector.prototype.add];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where does `[1, 2].map` come from?", ["Each array has its own copy", "Array.prototype, shared by all arrays", "The global scope", "Object.prototype"], 1, "Arrays inherit their methods from Array.prototype."],
+  ["`obj.x = 5` when x exists only on the prototype. What happens?", ["The prototype's x changes", "An own property x is created on obj, shadowing the prototype's", "An error", "Nothing"], 1, "Writes always go to the object itself."],
+  ["What is `Player.prototype`?", ["Player's own prototype", "The object that becomes the prototype of objects made with new Player()", "A copy of Player", "Always null"], 1, "It's a property of the function, used by new."],
+  ["What does `Object.create(proto)` return?", ["A copy of proto", "A new empty object whose prototype is proto", "proto itself", "A class"], 1, "The new object inherits from proto."],
+  ["What is at the very end of every normal prototype chain?", ["Object.prototype, then null", "Array.prototype", "undefined", "window"], 0, "Object.prototype's prototype is null, which ends the chain."],
+]} />
+
+## Exercises
+
+### 1. Draw the chain
+For each of these, draw the full prototype chain as boxes: `"text"` (careful: primitives borrow from a wrapper), `[1, 2]`, `{}`, `function f() {}`, `new Date()` and `Object.create(null)`. Check your drawings with `Object.getPrototypeOf` in a lab.
+
+### 2. Shape family
+Without `class`, build `Shape`, `Circle` and `Square` constructors where every shape has a `describe()` that uses a per-shape `area()`. `Circle` and `Square` inherit from `Shape`. Make an array of mixed shapes and log each description.
+
+### 3. Delegation
+Make a `defaults` object with settings and create user settings with `Object.create(defaults)`. Show that a user sees the default until they set their own value, that changing a default affects every user who hasn't overridden it, and that `JSON.stringify` only includes the user's own settings. When is that useful, and when is it a trap?

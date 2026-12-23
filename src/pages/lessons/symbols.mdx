@@ -1,0 +1,213 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Symbols"
+track: b
+module: b12
+meta: "about 35 minutes · making symbols · symbols as hidden keys · Symbol.for and the global registry · well-known symbols: iterator, toPrimitive, toStringTag, hasInstance · 2 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A symbol is a value that is guaranteed to be unique. Its main job is to be an object key that can never clash with any other key, which is how the language itself added features like for...of without breaking old code. Learn how to make symbols, use them as hidden keys, and hook into the language with well-known symbols."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b12-symbols" wide caption="A symbol key sits on an object but stays out of the way: normal loops, <code>Object.keys</code> and JSON skip it. Well-known symbols such as <code>Symbol.iterator</code> are keys the language itself looks for." />
+
+## Making symbols
+
+`Symbol()` makes a new symbol. You can give it a description, which only helps when debugging. Two symbols are never equal, even with the same description:
+
+<Js title="Unique values">
+
+```js
+const a = Symbol("id");
+const b = Symbol("id");
+console.log(a === b);              // every symbol is unique
+console.log(typeof a, a.toString(), a.description);
+
+const user = { name: "Rafi" };
+const ID = Symbol("id");
+user[ID] = 17;                     // a symbol as a key
+console.log(user[ID]);
+console.log(Object.keys(user), JSON.stringify(user));
+console.log(Object.getOwnPropertySymbols(user));
+for (const k in user) console.log("for...in sees", k);
+```
+
+</Js>
+
+You can't use `new Symbol()`, and symbols don't turn into strings by accident: `"key: " + sym` is a `TypeError`. Use `sym.toString()` or `sym.description` when you need text.
+
+## Why hidden keys?
+
+Imagine a library that wants to tag objects it has seen, objects that belong to your code. If it used a normal key like `seen`, it might overwrite your own `seen` property, or show up when you loop over the object. A symbol key can't clash with anything and stays out of normal loops and JSON:
+
+```js
+const visited = Symbol("visited");
+function process(node) {
+  if (node[visited]) return;   // already done
+  node[visited] = true;
+  // ...
+}
+```
+
+Symbol keys are hidden, not private: `Object.getOwnPropertySymbols` and `Reflect.ownKeys` still find them. For real privacy, use `#private` fields (station B8) or a WeakMap (B10).
+
+## Symbol.for: shared symbols
+
+`Symbol.for("name")` looks up a symbol in a global registry, creating it the first time. Every call with the same name gives the **same** symbol, even across different files or frames. Use it when separate pieces of code need to agree on a key:
+
+```js
+Symbol.for("app.user") === Symbol.for("app.user");   // true
+Symbol.keyFor(Symbol.for("app.user"));               // "app.user"
+```
+
+React, for example, marks its elements with `Symbol.for("react.element")` so that a JSON response from a server can't pretend to be one.
+
+## Well-known symbols
+
+The language uses a set of built-in symbols as hooks: if your object has a method under one of these keys, JavaScript will call it at the right moment. You've already met `Symbol.iterator` (station B11). Here are some others:
+
+<Js title="Hooks into the language">
+
+```js
+class Money {
+  constructor(amount, currency) {
+    this.amount = amount;
+    this.currency = currency;
+  }
+  // called when the object is turned into a number or a string
+  [Symbol.toPrimitive](hint) {
+    if (hint === "number") return this.amount;
+    return `${this.amount.toFixed(2)} ${this.currency}`;
+  }
+  // changes the [object ...] name
+  get [Symbol.toStringTag]() {
+    return "Money";
+  }
+}
+
+const price = new Money(12.5, "USD");
+console.log(`${price}`);            // hint "string"
+console.log(+price, price * 2);     // hint "number"
+console.log(price > 10);
+console.log(Object.prototype.toString.call(price));
+
+class Even {
+  static [Symbol.hasInstance](n) {   // customise instanceof
+    return Number.isInteger(n) && n % 2 === 0;
+  }
+}
+console.log(4 instanceof Even, 5 instanceof Even);
+```
+
+</Js>
+
+| Symbol | Used by |
+|---|---|
+| `Symbol.iterator` | `for...of`, spread, destructuring |
+| `Symbol.asyncIterator` | `for await...of` |
+| `Symbol.toPrimitive` | turning objects into numbers and strings |
+| `Symbol.toStringTag` | `Object.prototype.toString` |
+| `Symbol.hasInstance` | `instanceof` |
+| `Symbol.dispose` | the new `using` declarations for cleanup |
+
+These hooks are why symbols were added: the language needed new "magic method names" that couldn't clash with names in millions of existing websites. A method named `iterator` might already exist on someone's object; `Symbol.iterator` can't.
+
+<Callout kind="deep" title="Symbols as enums">
+Symbols make good named constants when only identity matters: <code>const Status = Object.freeze(&#123; IDLE: Symbol("idle"), LOADING: Symbol("loading") &#125;)</code>. Nobody can fake one with a string, but they don't survive JSON, so use strings when the value has to be saved or sent.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Add a hidden `SECRET` symbol property to `config` holding `42`, so that `config[SECRET]` gives 42 but `Object.keys(config)` and `JSON.stringify(config)` don't show it.">
+
+```js
+const SECRET = Symbol("secret");
+const config = { theme: "dark", SECRET: 42 };
+```
+
+```js
+const SECRET = Symbol("secret");
+const config = { theme: "dark", [SECRET]: 42 };
+```
+
+```js
+return [config[SECRET], Object.keys(config), JSON.stringify(config)];
+```
+
+</JsCh>
+
+<JsCh ask="Give the `Temperature` class a `Symbol.toPrimitive` method so that `+t` gives the number of degrees and a template literal gives text like `21.5°C`.">
+
+```js
+class Temperature {
+  constructor(c) { this.c = c; }
+}
+```
+
+```js
+class Temperature {
+  constructor(c) { this.c = c; }
+  [Symbol.toPrimitive](hint) {
+    return hint === "number" ? this.c : `${this.c}°C`;
+  }
+}
+```
+
+```js
+const t = new Temperature(21.5);
+const u = new Temperature(-3);
+return [+t, `${t}`, `${u}`, t > u, Math.max(t, u)];
+```
+
+</JsCh>
+
+<JsCh ask="Make `countdown` iterable by giving it a `Symbol.iterator` generator method, so `[...countdown]` gives the numbers from `start` down to 1.">
+
+```js
+const countdown = {
+  start: 5,
+};
+```
+
+```js
+const countdown = {
+  start: 5,
+  *[Symbol.iterator]() {
+    for (let i = this.start; i >= 1; i--) yield i;
+  },
+};
+```
+
+```js
+const a = [...countdown];
+countdown.start = 2;
+return [a, [...countdown]];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `Symbol(\"x\") === Symbol(\"x\")` give?", ["true", "false", "an error", "undefined"], 1, "Every call to Symbol makes a new, unique value."],
+  ["Which of these shows a symbol-keyed property?", ["Object.keys", "JSON.stringify", "for...in", "Object.getOwnPropertySymbols"], 3, "Symbol keys are skipped by the usual ways of listing keys."],
+  ["What is `Symbol.for(\"a\") === Symbol.for(\"a\")`?", ["true", "false", "an error", "undefined"], 0, "Symbol.for uses a shared registry."],
+  ["Which well-known symbol does `for...of` use?", ["Symbol.toPrimitive", "Symbol.iterator", "Symbol.hasInstance", "Symbol.for"], 1, "It asks the object for an iterator under Symbol.iterator."],
+  ["Why were well-known symbols used for new language hooks instead of ordinary method names?", ["Symbols are faster", "Ordinary names might already be used on existing websites' objects; symbols can't clash", "Strings can't be keys", "For security only"], 1, "New features couldn't be allowed to break old code."],
+]} />
+
+## Exercises
+
+### 1. Tagging
+Write `mark(obj, tag)` and `hasMark(obj, tag)` that record tags on objects with one symbol key holding a Set, without affecting `Object.keys`, JSON or any existing property. Test it on an object that already has a `tags` property.
+
+### 2. A vector that adds
+Make a `Vector` class whose `Symbol.toPrimitive` gives its length as a number, so vectors can be compared with `<` and `>`, and its text form looks like `(3, 4)`. Sort an array of vectors by length using that.
+
+### 3. Status constants
+Model a traffic light with symbol constants for each state and a function `next(state)` that returns the following state. What happens if you try to save the current state with `JSON.stringify`? How would you fix it?

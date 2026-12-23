@@ -1,0 +1,310 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Iterators and generators"
+track: b
+module: b11
+meta: "about 50 minutes · the iteration protocol · Symbol.iterator · making your own objects iterable · generator functions and yield · infinite sequences · iterator helpers · yield* · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "for...of works on arrays, strings, Maps and Sets because they all follow one simple agreement called the iteration protocol. Learn that agreement, make your own objects work with for...of and spread, and meet generators: functions that can pause in the middle and hand out values one at a time, even endless streams of them."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b11-generator" wide caption="Calling a generator function doesn't run it. It returns an iterator. Each call to <code>next()</code> runs the function until the next <code>yield</code>, then pauses there and hands back the value." />
+
+## The iteration protocol
+
+An **iterator** is any object with a `next()` method that returns `{ value, done }` each time it's called. When there's nothing left, it returns `{ done: true }`.
+
+An **iterable** is any object with a method under the special key `Symbol.iterator` that returns a fresh iterator. That's all `for...of`, spread `[...x]`, `Array.from`, destructuring and `new Set(x)` need.
+
+<Js title="Driving an iterator by hand">
+
+```js
+const letters = ["a", "b", "c"];
+const it = letters[Symbol.iterator]();
+console.log(it.next());
+console.log(it.next());
+console.log(it.next());
+console.log(it.next());
+
+// for...of is doing exactly this for you
+for (const l of letters) console.log(l);
+```
+
+</Js>
+
+## Making your own object iterable
+
+Give an object a `[Symbol.iterator]` method that returns an iterator, and it works everywhere an array would:
+
+<Js title="An iterable range">
+
+```js
+const range = {
+  from: 1,
+  to: 5,
+  [Symbol.iterator]() {
+    let current = this.from;
+    const last = this.to;
+    return {
+      next() {
+        return current <= last
+          ? { value: current++, done: false }
+          : { value: undefined, done: true };
+      },
+    };
+  },
+};
+
+for (const n of range) console.log(n);
+console.log([...range], Math.max(...range));
+const [first, second] = range;
+console.log(first, second);
+```
+
+</Js>
+
+That works, but it's a lot of ceremony. Generators make it short.
+
+## Generators
+
+A **generator function** is written `function*`. Inside, `yield value` hands out a value and **pauses** the function. Calling the function doesn't run its body; it returns a generator object, which is both an iterator and an iterable.
+
+<Js title="function* and yield">
+
+```js
+function* countdown(n) {
+  console.log("starting");
+  while (n > 0) {
+    yield n;
+    n--;
+  }
+  return "lift off";
+}
+
+const it = countdown(3);
+console.log("made it, nothing ran yet");
+console.log(it.next());
+console.log(it.next());
+console.log(it.next());
+console.log(it.next());
+
+console.log([...countdown(5)]);   // spread ignores the return value
+```
+
+</Js>
+
+The generator's local variables (`n` here) survive between calls to `next()`, because the function is paused, not finished. The same `range` from above is now three lines:
+
+```js
+function* range(from, to, step = 1) {
+  for (let i = from; i <= to; i += step) yield i;
+}
+[...range(0, 10, 5)];   // [0, 5, 10]
+```
+
+And a generator method makes a class iterable:
+
+```js
+class Playlist {
+  #songs = [];
+  add(song) { this.#songs.push(song); return this; }
+  *[Symbol.iterator]() { yield* this.#songs; }
+}
+```
+
+`yield*` hands out every value from another iterable, one by one.
+
+## Lazy and infinite
+
+Generators produce values only when asked. That makes **infinite** sequences possible, as long as you only ask for as many as you need:
+
+<Js title="Endless, but lazy">
+
+```js
+function* naturals() {
+  let n = 1;
+  while (true) yield n++;
+}
+
+function* fibonacci() {
+  let [a, b] = [0, 1];
+  while (true) {
+    yield a;
+    [a, b] = [b, a + b];
+  }
+}
+
+for (const n of naturals()) {
+  if (n > 5) break;               // break stops the generator
+  console.log(n);
+}
+
+const fib = fibonacci();
+const firstTen = Array.from({ length: 10 }, () => fib.next().value);
+console.log(firstTen);
+
+function* ids(prefix) {
+  let i = 0;
+  while (true) yield `${prefix}-${String(++i).padStart(4, "0")}`;
+}
+const orderIds = ids("ORD");
+console.log(orderIds.next().value, orderIds.next().value);
+```
+
+</Js>
+
+Never spread an infinite generator (`[...naturals()]`): it never finishes.
+
+## Iterator helpers
+
+Since 2025, iterators have their own `map`, `filter`, `take`, `drop`, `flatMap`, `reduce`, `some`, `every`, `find`, `forEach` and `toArray`. Unlike array methods, they're **lazy**: nothing runs until you ask for values, so they work on infinite sequences.
+
+<Js title="A lazy pipeline">
+
+```js
+function* naturals() {
+  let n = 1;
+  while (true) yield n++;
+}
+
+const squaresOfOdds = naturals()
+  .filter((n) => n % 2 === 1)
+  .map((n) => n * n)
+  .take(5)
+  .toArray();
+console.log(squaresOfOdds);
+
+// Iterator.from turns any iterable into one with helpers
+const words = Iterator.from(new Set(["apple", "kiwi", "banana", "fig"]));
+console.log(words.filter((w) => w.length > 3).map((w) => w.toUpperCase()).toArray());
+```
+
+</Js>
+
+Only `toArray()` (or a loop) actually pulls values through. This is how you process a huge stream of data step by step without loading it all into memory first.
+
+## Two-way talk
+
+`next(x)` can also **send a value into** a generator: it becomes the result of the paused `yield` expression. This is rarely needed in everyday code, but it's how libraries built async code before `async`/`await` existed, and it's still how some state machines work.
+
+```js
+function* conversation() {
+  const name = yield "What's your name?";
+  const city = yield `Hi ${name}! Where do you live?`;
+  return `${name} from ${city}`;
+}
+const c = conversation();
+c.next().value;            // "What's your name?"
+c.next("Maya").value;      // "Hi Maya! Where do you live?"
+c.next("Sylhet").value;    // "Maya from Sylhet"
+```
+
+<Callout kind="note" title="Async iteration">
+There are async versions too: <code>async function*</code> and <code>for await...of</code>, for streams of values that arrive over time, like chunks of a download. Station G7 covers them.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write a generator `evens(limit)` that yields the even numbers from 0 up to and including `limit`.">
+
+```js
+function evens(limit) {
+  return [];
+}
+```
+
+```js
+function* evens(limit) {
+  for (let n = 0; n <= limit; n += 2) yield n;
+}
+```
+
+```js
+return [[...evens(10)], [...evens(3)], [...evens(0)]];
+```
+
+</JsCh>
+
+<JsCh ask="Write a generator `take(iterable, n)` that yields the first `n` values of any iterable (it must work on an infinite generator), and a generator `cycle(list)` that yields the items of an array over and over forever.">
+
+```js
+function* take(iterable, n) {
+  yield* iterable;
+}
+function* cycle(list) {
+  yield* list;
+}
+```
+
+```js
+function* take(iterable, n) {
+  if (n <= 0) return;
+  let i = 0;
+  for (const v of iterable) {
+    yield v;
+    if (++i >= n) return;
+  }
+}
+function* cycle(list) {
+  while (true) yield* list;
+}
+```
+
+```js
+return [[...take(cycle(["R", "G", "B"]), 7)], [...take([1, 2, 3], 10)], [...take(cycle([1]), 0)]];
+```
+
+</JsCh>
+
+<JsCh ask="Make the class `Grid` iterable so that `for...of` visits every cell as `[row, col, value]`, row by row. Use a generator method.">
+
+```js
+class Grid {
+  constructor(rows) { this.rows = rows; }
+}
+```
+
+```js
+class Grid {
+  constructor(rows) { this.rows = rows; }
+  *[Symbol.iterator]() {
+    for (let r = 0; r < this.rows.length; r++) {
+      for (let c = 0; c < this.rows[r].length; c++) yield [r, c, this.rows[r][c]];
+    }
+  }
+}
+```
+
+```js
+const g = new Grid([["a", "b"], ["c", "d"]]);
+return [...g];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does an iterator's `next()` return?", ["The next value only", "An object `{ value, done }`", "A promise", "An array"], 1, "done tells you whether there are more values."],
+  ["What makes an object usable in `for...of`?", ["A length property", "A method under the key Symbol.iterator", "Being an array", "A next property"], 1, "That's the iterable protocol."],
+  ["What happens when you call a generator function?", ["Its body runs to the end", "It returns a generator object; the body runs only when next() is called", "It throws", "It returns an array"], 1, "Generators are lazy."],
+  ["What does `yield*` do?", ["Yields a star", "Yields every value from another iterable", "Ends the generator", "Multiplies values"], 1, "It delegates to another iterable."],
+  ["Why can iterator helpers like `.map().take(5)` work on an infinite sequence?", ["They're faster", "They're lazy: values are only produced as they're pulled", "They stop at 1,000 items", "They use a Web Worker"], 1, "Nothing runs until something asks for values."],
+]} />
+
+## Exercises
+
+### 1. Linked list
+Write a `LinkedList` class with `add(value)` and a generator method so that `[...list]` gives the values in order. Add `map(fn)` that returns a new list, using your own iterator inside.
+
+### 2. Paging through data
+Write a generator `pages(items, size)` that yields arrays of `size` items at a time, so you can show a long list page by page. Use it to print 23 items in pages of 5.
+
+### 3. Prime stream
+Write an infinite generator of prime numbers, then use iterator helpers to find the first ten primes that end in 3, and the sum of the primes below 1000.

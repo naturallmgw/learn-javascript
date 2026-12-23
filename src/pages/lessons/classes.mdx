@@ -1,0 +1,353 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Classes"
+track: b
+module: b8
+meta: "about 50 minutes · class syntax · constructors and methods · fields · private # members · static members · getters and setters · extends and super · instanceof · composition over inheritance · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A class is a blueprint for making many objects of the same kind, each with its own data and all sharing the same methods. Learn JavaScript's class syntax from the constructor to private fields, how one class can extend another, and when it's better to build objects from small parts instead of deep family trees."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b8-class" wide caption="A class bundles together how to set up a new object (the constructor), the data each object holds (fields), what each object can do (methods), and things that belong to the class as a whole (static members)." />
+
+## A first class
+
+<Js title="A class and two objects">
+
+```js
+class Player {
+  constructor(name) {
+    this.name = name;
+    this.score = 0;
+  }
+  addPoints(n) {
+    this.score += n;
+    return this;              // returning this allows chaining
+  }
+  toString() {
+    return `${this.name} (${this.score})`;
+  }
+}
+
+const a = new Player("Ayesha");
+const b = new Player("Rafi");
+a.addPoints(10).addPoints(5);
+b.addPoints(7);
+console.log(`${a}`, `${b}`);
+console.log(a instanceof Player, typeof Player);
+```
+
+</Js>
+
+- `class Player { ... }` defines the blueprint. Class names start with a capital letter.
+- `constructor` runs when you write `new Player(...)`. Its job is to set up the new object, which it reaches through `this`.
+- Methods like `addPoints` are written without the `function` keyword and without commas between them. They're shared by every object made from the class: underneath, they live on `Player.prototype` (station B7).
+- Each object made with `new` is called an **instance** of the class.
+
+Unlike function declarations, classes are not hoisted for use, and calling a class without `new` is an error. Class bodies are always in strict mode.
+
+## Fields
+
+You can declare **fields** at the top of the class body instead of in the constructor. Each instance gets its own copy. It's a clear list of the data every object has:
+
+```js
+class Cart {
+  items = [];            // each cart gets its own new array
+  discount = 0;
+  owner;                 // declared, starts as undefined
+
+  constructor(owner) {
+    this.owner = owner;
+  }
+}
+```
+
+## Private members
+
+Put `#` in front of a field or method name and it becomes **private**: code outside the class body can't read or change it at all. It isn't just a convention; the language enforces it.
+
+<Js title="Private fields">
+
+```js
+class BankAccount {
+  #balance = 0;
+  #history = [];
+
+  constructor(owner, opening = 0) {
+    this.owner = owner;
+    this.#record(opening);
+  }
+  #record(amount) {                    // a private method
+    this.#balance += amount;
+    this.#history.push(amount);
+  }
+  deposit(amount) {
+    if (amount <= 0) throw new RangeError("Deposit must be positive");
+    this.#record(amount);
+  }
+  withdraw(amount) {
+    if (amount > this.#balance) throw new RangeError("Not enough money");
+    this.#record(-amount);
+  }
+  get balance() {                      // read-only from outside
+    return this.#balance;
+  }
+  get statement() {
+    return this.#history.join(", ");
+  }
+}
+
+const acc = new BankAccount("Maya", 500);
+acc.deposit(200);
+acc.withdraw(100);
+console.log(acc.owner, acc.balance, "|", acc.statement);
+console.log(acc.secret, Object.keys(acc));   // private fields don't show up anywhere
+try { acc.withdraw(10_000); } catch (e) { console.log(e.message); }
+```
+
+</Js>
+
+Trying to write `acc.#balance` outside the class is a **syntax error**: the code won't even run. Private members are the way to protect an object's data so it can only change through methods that check it.
+
+## Static members
+
+`static` puts a property or method on the class itself rather than on each instance. Use it for things that belong to the whole kind: counters, constants and **factory methods** that build instances in a special way.
+
+<Js title="static">
+
+```js
+class Temperature {
+  static #count = 0;
+  static ABSOLUTE_ZERO = -273.15;
+
+  constructor(celsius) {
+    if (celsius < Temperature.ABSOLUTE_ZERO) throw new RangeError("Too cold");
+    this.celsius = celsius;
+    Temperature.#count++;
+  }
+  static fromFahrenheit(f) {
+    return new Temperature((f - 32) * 5 / 9);
+  }
+  static get count() {
+    return Temperature.#count;
+  }
+  get fahrenheit() {
+    return this.celsius * 9 / 5 + 32;
+  }
+}
+
+const t1 = new Temperature(25);
+const t2 = Temperature.fromFahrenheit(212);
+console.log(t1.fahrenheit, t2.celsius, Temperature.count);
+console.log(typeof t1.fromFahrenheit);   // not on instances
+```
+
+</Js>
+
+You've used static methods many times: `Array.isArray`, `Object.keys`, `Number.isNaN` and `Math.max` all are.
+
+## extends and super
+
+`extends` makes a class that inherits everything from another class and can add or change things. Inside it, `super` reaches the parent:
+
+- `super(...)` in a constructor calls the parent's constructor. You **must** call it before using `this`.
+- `super.method()` calls the parent's version of a method you've overridden.
+
+<Js title="A shape family">
+
+```js
+class Shape {
+  constructor(name) {
+    this.name = name;
+  }
+  area() {
+    return 0;
+  }
+  describe() {
+    return `${this.name} with area ${this.area().toFixed(2)}`;
+  }
+}
+
+class Circle extends Shape {
+  constructor(r) {
+    super("circle");
+    this.r = r;
+  }
+  area() {
+    return Math.PI * this.r ** 2;
+  }
+}
+
+class Square extends Shape {
+  constructor(side) {
+    super("square");
+    this.side = side;
+  }
+  area() {
+    return this.side ** 2;
+  }
+  describe() {
+    return super.describe() + ` and side ${this.side}`;
+  }
+}
+
+const shapes = [new Circle(1), new Square(3), new Circle(2.5)];
+for (const s of shapes) console.log(s.describe());
+console.log(shapes[1] instanceof Square, shapes[1] instanceof Shape);
+```
+
+</Js>
+
+The loop calls `describe` on each shape without knowing which kind it is, and each one does the right thing. That's called **polymorphism**: one interface, many forms.
+
+You can also extend built-ins: `class HttpError extends Error { ... }` is the standard way to make your own error types (next station).
+
+## Composition over inheritance
+
+Inheritance looks neat in small examples, but deep chains (`Animal` → `Mammal` → `Dog` → `ServiceDog` → ...) get rigid. What if something needs to swim and fly? A common piece of advice is **favour composition**: build objects from small, focused parts, and give an object the parts it needs.
+
+```js
+const canSwim = (obj) => ({ swim: () => `${obj.name} swims` });
+const canFly = (obj) => ({ fly: () => `${obj.name} flies` });
+
+function makeDuck(name) {
+  const duck = { name };
+  return Object.assign(duck, canSwim(duck), canFly(duck));
+}
+makeDuck("Donald").fly();   // "Donald flies"
+```
+
+Use `extends` for true "is a kind of" relationships one or two levels deep, like `Circle` and `Shape`, or your own error classes. Use composition when you're mixing abilities.
+
+<Callout kind="note" title="Classes are functions underneath">
+<code>typeof Player</code> is <code>"function"</code>. A class is a constructor function with its methods on its <code>prototype</code>, exactly like station B7 built by hand, plus a few safety rules: it must be called with <code>new</code>, its methods are non-enumerable, and its body is strict.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write a class `Stack` with a private `#items` array and methods `push(x)`, `pop()`, `peek()` (the top item without removing it) and a getter `size`. Popping or peeking an empty stack returns `undefined`.">
+
+```js
+class Stack {
+  items = [];
+  push(x) { this.items.push(x); }
+}
+```
+
+```js
+class Stack {
+  #items = [];
+  push(x) { this.#items.push(x); }
+  pop() { return this.#items.pop(); }
+  peek() { return this.#items.at(-1); }
+  get size() { return this.#items.length; }
+}
+```
+
+```js
+const s = new Stack();
+s.push("a"); s.push("b"); s.push("c");
+const r = [s.pop(), s.peek(), s.size, Object.keys(s)];
+s.pop(); s.pop();
+return [...r, s.pop(), s.peek(), s.size];
+```
+
+</JsCh>
+
+<JsCh ask="Make `SavingsAccount` extend `Account`. Its constructor takes an owner and an interest `rate`. Add `addInterest()`, which deposits `balance * rate` rounded to 2 decimals, and override `describe()` to add the rate as a percentage after the parent's text, like `Maya: 1000 (savings 5%)`.">
+
+```js
+class Account {
+  constructor(owner) { this.owner = owner; this.balance = 0; }
+  deposit(n) { this.balance += n; }
+  describe() { return `${this.owner}: ${this.balance}`; }
+}
+class SavingsAccount {}
+```
+
+```js
+class Account {
+  constructor(owner) { this.owner = owner; this.balance = 0; }
+  deposit(n) { this.balance += n; }
+  describe() { return `${this.owner}: ${this.balance}`; }
+}
+class SavingsAccount extends Account {
+  constructor(owner, rate) {
+    super(owner);
+    this.rate = rate;
+  }
+  addInterest() {
+    this.deposit(Math.round(this.balance * this.rate * 100) / 100);
+  }
+  describe() {
+    return `${super.describe()} (savings ${this.rate * 100}%)`;
+  }
+}
+```
+
+```js
+const s = new SavingsAccount("Maya", 0.05);
+s.deposit(1000);
+const before = s.describe();
+s.addInterest();
+return [before, s.describe(), s instanceof Account];
+```
+
+</JsCh>
+
+<JsCh ask="Give `Money` a static factory `fromString(text)` that turns text like `৳1,250.50` or `$3.20` into a Money object with `symbol` (the first character) and `cents` (a whole number). Also add `add(other)` returning a new Money.">
+
+```js
+class Money {
+  constructor(symbol, cents) { this.symbol = symbol; this.cents = cents; }
+  toString() { return `${this.symbol}${(this.cents / 100).toFixed(2)}`; }
+}
+```
+
+```js
+class Money {
+  constructor(symbol, cents) { this.symbol = symbol; this.cents = cents; }
+  static fromString(text) {
+    const symbol = text[0];
+    const amount = Number(text.slice(1).replaceAll(",", ""));
+    return new Money(symbol, Math.round(amount * 100));
+  }
+  add(other) { return new Money(this.symbol, this.cents + other.cents); }
+  toString() { return `${this.symbol}${(this.cents / 100).toFixed(2)}`; }
+}
+```
+
+```js
+const a = Money.fromString("৳1,250.50");
+const b = Money.fromString("৳99.99");
+return [a.cents, b.cents, String(a.add(b)), String(Money.fromString("$3.20"))];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What runs when you write `new Player(\"Ayesha\")`?", ["Every method of Player", "Player's constructor", "Nothing until you call a method", "The static methods"], 1, "The constructor sets up the new instance."],
+  ["What does `#` in front of a field name mean?", ["The field is a number", "The field is private: only code inside the class can use it", "The field is static", "The field is a comment"], 1, "Private fields are enforced by the language."],
+  ["In a subclass constructor, what must you do before using `this`?", ["Call super(...)", "Call new", "Return an object", "Nothing"], 0, "The parent must set up the object first."],
+  ["`static create()` on class Box is called as...", ["`new Box().create()`", "`Box.create()`", "`create()`", "`Box.prototype.create()`"], 1, "Static members belong to the class itself."],
+  ["What is `typeof` a class?", ["`\"class\"`", "`\"object\"`", "`\"function\"`", "`\"prototype\"`"], 2, "Classes are special constructor functions."],
+]} />
+
+## Exercises
+
+### 1. Library system
+Write classes `Book` (title, author, isbn), `Member` (name, a private list of borrowed books, a limit of 3) and `Library` (books, members, `lend(isbn, memberName)`, `giveBack(isbn, memberName)`). Throw clear errors for unknown books, books already out, and members over their limit.
+
+### 2. Game entities
+Make a base class `Entity` with `x`, `y` and `update()`, and subclasses `Player`, `Enemy` and `Coin`, each with its own `update` (players move by input, enemies move toward the player, coins spin). Run ten updates on an array of mixed entities and log their positions.
+
+### 3. Refactor to composition
+Take the shape family from this page and add shapes that can also be `draggable` and `resizable`, without adding more subclasses. Write small functions that add each ability to an object and combine them.

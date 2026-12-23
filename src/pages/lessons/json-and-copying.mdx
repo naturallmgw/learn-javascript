@@ -1,0 +1,286 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "JSON and copying data"
+track: b
+module: b15
+meta: "about 40 minutes · JSON.stringify and JSON.parse · pretty printing · replacers and revivers · what JSON can't hold · dates in JSON · toJSON · structuredClone · deep equality · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JSON is how JavaScript programs save data and send it to each other: to servers, to files, to localStorage. Learn how to turn values into JSON text and back, what gets lost on the way and how to bring it back, and how to make true deep copies of your data so changing a copy never changes the original."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b15-copies" wide caption="Spread copies only the top layer, so nested objects end up shared between the original and the copy. <code>structuredClone</code> copies every layer, so the two can never affect each other." />
+
+## What JSON is
+
+**JSON** (JavaScript Object Notation) is a text format for data that looks like JavaScript object and array literals, with stricter rules:
+
+- keys must be in **double quotes**
+- strings use double quotes only
+- values can only be strings, numbers, `true`, `false`, `null`, arrays and objects
+- no comments, no trailing commas, no functions, no `undefined`
+
+```json
+{
+  "name": "Ayesha",
+  "age": 19,
+  "languages": ["Bangla", "English"],
+  "address": { "city": "Dhaka" },
+  "verified": true,
+  "nickname": null
+}
+```
+
+Almost every web API speaks JSON, and almost every language can read it.
+
+## stringify and parse
+
+<Js title="Text and back">
+
+```js
+const user = { name: "Ayesha", age: 19, tags: ["admin"], address: { city: "Dhaka" } };
+
+const text = JSON.stringify(user);
+console.log(text, typeof text);
+
+console.log(JSON.stringify(user, null, 2));    // pretty, indented by 2 spaces
+
+const back = JSON.parse(text);
+console.log(back.address.city, back === user);  // a new object
+
+console.log(JSON.parse("[1, 2, 3]"), JSON.parse("true"), JSON.parse('"hi"'));
+```
+
+</Js>
+
+`JSON.parse` throws a `SyntaxError` on bad input, so wrap it in `try/catch` when the text comes from outside your program (station B9 had a `safeParse` challenge).
+
+## What gets lost
+
+JSON can't represent everything JavaScript can. `JSON.stringify` quietly drops or changes what it can't handle:
+
+<Js title="Lost in translation">
+
+```js
+const data = {
+  when: new Date("2026-12-23T14:50:00Z"),
+  missing: undefined,
+  greet() { return "hi"; },
+  tags: new Set(["a", "b"]),
+  scores: new Map([["maya", 9]]),
+  ratio: NaN,
+  list: [1, undefined, () => {}],
+};
+const json = JSON.stringify(data);
+console.log(json);
+
+const back = JSON.parse(json);
+console.log(typeof back.when, back.when);   // a string now, not a Date
+```
+
+</Js>
+
+| Value | Becomes |
+|---|---|
+| `Date` | an ISO string (via its `toJSON` method) |
+| `undefined`, functions, symbols | property left out (or `null` inside an array) |
+| `NaN`, `Infinity` | `null` |
+| `Map`, `Set` | `{}`: the contents vanish |
+| `BigInt` | a `TypeError` |
+| an object that contains itself | a `TypeError` ("circular structure") |
+
+## Replacers and revivers
+
+`JSON.stringify(value, replacer)` and `JSON.parse(text, reviver)` take a function that's called for every key and value, so you can control what goes in and what comes out:
+
+<Js title="Saving Maps and Dates properly">
+
+```js
+function replacer(key, value) {
+  if (value instanceof Map) return { __type: "Map", entries: [...value] };
+  if (value instanceof Set) return { __type: "Set", values: [...value] };
+  if (key === "password") return undefined;              // leave secrets out
+  return value;
+}
+function reviver(key, value) {
+  if (value?.__type === "Map") return new Map(value.entries);
+  if (value?.__type === "Set") return new Set(value.values);
+  if (typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(value)) return new Date(value);
+  return value;
+}
+
+const state = {
+  savedAt: new Date("2026-12-23T14:50:00Z"),
+  inventory: new Map([["sword", 1], ["potion", 3]]),
+  visited: new Set(["town", "cave"]),
+  password: "hunter2",
+};
+const json = JSON.stringify(state, replacer);
+console.log(json);
+const restored = JSON.parse(json, reviver);
+console.log(restored.inventory.get("potion"), restored.visited.has("cave"), restored.savedAt instanceof Date);
+```
+
+</Js>
+
+The replacer can also be an **array of keys** to keep: `JSON.stringify(user, ["name", "email"])`. And any object can define a `toJSON()` method to decide how it's saved; that's how `Date` turns into a string.
+
+## Deep copies with structuredClone
+
+Station B5 showed that spread makes **shallow** copies. `structuredClone` makes **deep** ones, and understands far more types than JSON: Dates stay Dates, Maps and Sets keep their contents, and objects that refer to themselves are fine.
+
+<Js title="Shallow, JSON and structuredClone">
+
+```js
+const game = {
+  name: "Save 1",
+  player: { hp: 100, items: ["sword"] },
+  saved: new Date("2026-12-23T00:00:00Z"),
+  flags: new Set(["met-king"]),
+};
+
+const shallow = { ...game };
+shallow.player.hp = 50;                       // also changes game.player!
+console.log("original hp after shallow change:", game.player.hp);
+
+const viaJson = JSON.parse(JSON.stringify(game));
+console.log("JSON copy:", typeof viaJson.saved, viaJson.flags);
+
+const deep = structuredClone(game);
+deep.player.items.push("shield");
+console.log("deep copy:", deep.saved instanceof Date, deep.flags, game.player.items);
+
+try {
+  structuredClone({ fn() {} });
+} catch (e) {
+  console.log("can't clone functions:", e.name);
+}
+```
+
+</Js>
+
+`structuredClone` can't copy functions, DOM elements or class methods (a cloned class instance comes back as a plain object). For plain data, it's the right tool.
+
+## Comparing data deeply
+
+To check whether two pieces of data have the same contents, compare them deeply. A short version for JSON-like data:
+
+```js
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return Number.isNaN(a) && Number.isNaN(b);
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => deepEqual(a[k], b[k]));
+}
+```
+
+Comparing `JSON.stringify(a) === JSON.stringify(b)` is a tempting shortcut, but it fails when keys are in a different order and for everything JSON can't hold.
+
+<Callout kind="warn" title="Never eval JSON">
+Old tutorials turn JSON text into objects with <code>eval</code>. Never do that: if the text came from someone else, they can run any code they like in your page. <code>JSON.parse</code> only reads data. Station P7 covers this kind of attack.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `saveGame(state)` and `loadGame(text)`. `state.items` is a Set and `state.savedAt` is a Date. `loadGame(saveGame(s))` must give back a Set and a Date again.">
+
+```js
+function saveGame(state) {
+  return JSON.stringify(state);
+}
+function loadGame(text) {
+  return JSON.parse(text);
+}
+```
+
+```js
+function saveGame(state) {
+  return JSON.stringify({ ...state, items: [...state.items], savedAt: state.savedAt.toISOString() });
+}
+function loadGame(text) {
+  const raw = JSON.parse(text);
+  return { ...raw, items: new Set(raw.items), savedAt: new Date(raw.savedAt) };
+}
+```
+
+```js
+const s = { level: 3, items: new Set(["key", "map"]), savedAt: new Date("2026-12-23T10:00:00Z") };
+const back = loadGame(saveGame(s));
+return [back.level, back.items instanceof Set, [...back.items], back.savedAt instanceof Date, back.savedAt.toISOString()];
+```
+
+</JsCh>
+
+<JsCh ask="Write `publicProfile(user)` that returns JSON text of the user with `password` and any key starting with `_` left out, at any depth, indented with 2 spaces. Use a replacer function.">
+
+```js
+function publicProfile(user) {
+  return JSON.stringify(user);
+}
+```
+
+```js
+function publicProfile(user) {
+  return JSON.stringify(user, (key, value) => (key === "password" || key.startsWith("_") ? undefined : value), 2);
+}
+```
+
+```js
+return publicProfile({ name: "Maya", password: "x", _token: "y", settings: { theme: "dark", _internal: 1, nested: { password: "z", ok: true } } });
+```
+
+</JsCh>
+
+<JsCh ask="Write `updateScore(state, player, points)` that returns a new state with that player's score increased, without changing the original state at any depth. Use `structuredClone`.">
+
+```js
+function updateScore(state, player, points) {
+  const copy = { ...state };
+  copy.scores[player] += points;
+  return copy;
+}
+```
+
+```js
+function updateScore(state, player, points) {
+  const copy = structuredClone(state);
+  copy.scores[player] = (copy.scores[player] ?? 0) + points;
+  return copy;
+}
+```
+
+```js
+const s = { round: 2, scores: { maya: 10, rafi: 4 } };
+const t = updateScore(s, "maya", 5);
+const u = updateScore(t, "tom", 1);
+return [s.scores, t.scores, u.scores, s.scores === t.scores];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which of these is valid JSON?", ["`{name: \"Ayesha\"}`", "`{'name': 'Ayesha'}`", "`{\"name\": \"Ayesha\"}`", "`{\"name\": \"Ayesha\",}`"], 2, "Keys and strings need double quotes, and trailing commas aren't allowed."],
+  ["What does `JSON.stringify({ a: undefined, b: 1 })` give?", ["`{\"a\":undefined,\"b\":1}`", "`{\"b\":1}`", "`{\"a\":null,\"b\":1}`", "an error"], 1, "Properties holding undefined are left out."],
+  ["After a JSON round trip, what is a Date?", ["Still a Date", "An ISO string", "A number", "null"], 1, "Use a reviver (or new Date) to turn it back into a Date."],
+  ["Which copies nested objects so the copy is fully separate?", ["`{ ...obj }`", "`Object.assign({}, obj)`", "`structuredClone(obj)`", "`const copy = obj`"], 2, "structuredClone makes a deep copy."],
+  ["What does `JSON.stringify(value, null, 2)` do?", ["Copies the value twice", "Pretty-prints with 2-space indentation", "Keeps only 2 keys", "Rounds numbers to 2 decimals"], 1, "The third argument sets the indentation."],
+]} />
+
+## Exercises
+
+### 1. Settings file
+Write `exportSettings(settings)` and `importSettings(text)` for a settings object with a theme, a font size, a Set of favourite tags and the date the settings were last changed. Importing must reject bad JSON and fill in defaults for anything missing.
+
+### 2. Undo with snapshots
+Keep an array of snapshots of an app's state, taking a `structuredClone` before each change. Add `undo()` that goes back one snapshot. Why would spread copies break undo for nested state?
+
+### 3. Compare the copies
+Build an object with a nested array, a Date, a Map, a function and `undefined`. Copy it with spread, with a JSON round trip and with `structuredClone`, then change something deep in each copy and make a table of what survived and what was shared.

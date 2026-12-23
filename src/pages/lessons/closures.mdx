@@ -1,0 +1,306 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Closures"
+track: b
+module: b2
+meta: "about 45 minutes · functions that remember · private state · function factories · closures in loops · memoisation · once and debounce · memory · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A closure is a function that remembers the variables from the place where it was created, even after that place has finished running. It sounds like a small detail, but it powers private data, event handlers, callbacks, React hooks and most of the clever tricks in JavaScript."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b2-closure" wide caption="When <code>makeCounter</code> returns its inner function, the function carries a backpack: the variables of the scope it was created in. <code>count</code> lives on in that backpack long after <code>makeCounter</code> has returned." />
+
+## Functions remember
+
+You already know two facts:
+
+1. A function can read variables from the scope around where it was written (station B1).
+2. A function is a value that can be returned and passed around (station R8).
+
+Put them together, and you get closures. When a function is created, it keeps a link to the scope it was created in. If that function outlives the scope (because it was returned, or stored, or handed to a timer), the variables it uses stay alive for it.
+
+<Js title="A counter with a memory">
+
+```js
+function makeCounter() {
+  let count = 0;
+  return function () {
+    count++;
+    return count;
+  };
+}
+
+const next = makeCounter();
+console.log(next(), next(), next());
+
+const other = makeCounter();      // a new call: a new, separate count
+console.log(other(), other());
+console.log(next());              // the first counter carries on
+```
+
+</Js>
+
+`makeCounter` finished running long ago, yet `count` is still there, and still changes. Each call to `makeCounter` creates a fresh scope, so each counter has its own `count`.
+
+## Private state
+
+Nothing outside `makeCounter` can reach `count` directly. You can only change it through the functions you were given. That makes closures a natural way to keep data **private**:
+
+<Js title="A wallet nobody can cheat">
+
+```js
+function createWallet(start) {
+  let balance = start;               // private
+  const history = [];                // private
+
+  return {
+    spend(amount) {
+      if (amount > balance) return "Not enough money";
+      balance -= amount;
+      history.push(-amount);
+      return balance;
+    },
+    earn(amount) {
+      balance += amount;
+      history.push(amount);
+      return balance;
+    },
+    get balance() { return balance; },
+    history: () => [...history],     // a copy, so it can't be changed from outside
+  };
+}
+
+const w = createWallet(100);
+console.log(w.spend(30), w.earn(50), w.spend(500));
+console.log(w.balance, w.history());
+try {
+  w.balance = 1_000_000;             // there is no setter, so this fails
+} catch (e) {
+  console.log("Blocked:", e.message);
+}
+console.log(w.balance);
+```
+
+</Js>
+
+Trying to set `balance` fails, since it only has a getter. Before classes had private `#fields` (station B8), this "module pattern" was the main way to hide data, and you'll still see it everywhere.
+
+## Function factories
+
+A function that builds and returns configured functions is a **factory**. The settings you pass in are captured by the closure:
+
+<Js title="Factories">
+
+```js
+function makeMultiplier(factor) {
+  return (n) => n * factor;
+}
+const double = makeMultiplier(2);
+const toPaisa = makeMultiplier(100);
+console.log(double(21), toPaisa(3.5));
+
+function makeTag(tag) {
+  return (text) => `<${tag}>${text}</${tag}>`;
+}
+const bold = makeTag("b");
+const h1 = makeTag("h1");
+console.log(bold("Hi"), h1("Title"));
+
+function makeValidator(min, max) {
+  return (value) => value >= min && value <= max;
+}
+const isPercent = makeValidator(0, 100);
+console.log(isPercent(50), isPercent(150));
+```
+
+</Js>
+
+## Closures in loops
+
+Station B1 showed callbacks made in a `for` loop. With `let`, each turn of the loop has its own variable, so each callback closes over a different value:
+
+```js
+const handlers = [];
+for (let i = 0; i < 3; i++) {
+  handlers.push(() => i);   // each closes over its own i
+}
+handlers.map((h) => h());   // [0, 1, 2]
+```
+
+With `var` there is just one `i`, shared by all three closures, and they'd all return 3. This is the classic interview question, and now you know the reason: **a closure keeps a link to the variable, not a copy of its value**. If the variable changes later, the closure sees the new value.
+
+<Js title="A link, not a copy">
+
+```js
+let message = "first";
+const show = () => console.log(message);
+show();
+message = "second";
+show();      // sees the change
+```
+
+</Js>
+
+## Useful closure tools
+
+These little helpers appear in real projects all the time. Each one is a function that takes a function and returns a new one, with some remembered state in between.
+
+<Js title="memoise, once, debounce">
+
+```js
+// memoise: remember results so slow work is done once per input
+function memoise(fn) {
+  const cache = new Map();
+  return (n) => {
+    if (cache.has(n)) return cache.get(n);
+    const result = fn(n);
+    cache.set(n, result);
+    return result;
+  };
+}
+let calls = 0;
+const slowSquare = (n) => { calls++; return n * n; };
+const fastSquare = memoise(slowSquare);
+console.log(fastSquare(9), fastSquare(9), fastSquare(9), "real calls:", calls);
+
+// once: let something happen only the first time
+function once(fn) {
+  let done = false, result;
+  return (...args) => {
+    if (!done) { done = true; result = fn(...args); }
+    return result;
+  };
+}
+const init = once(() => { console.log("setting up..."); return "ready"; });
+console.log(init(), init(), init());
+
+// debounce: wait until calls stop for a while (station G2 uses this)
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+const save = debounce((text) => console.log("saved:", text), 50);
+save("h"); save("he"); save("hel"); save("hello");   // only the last one saves
+```
+
+</Js>
+
+## Closures and memory
+
+A closure keeps its variables alive as long as the closure itself is reachable. That's usually what you want, but it can hold on to more than you meant: a closure stored in a long-lived place (a global array, an event listener that's never removed) keeps everything it uses in memory. Station K5 covers memory leaks; for now, remove event listeners and clear timers you no longer need.
+
+<Callout kind="deep" title="How engines do it">
+Engines don't copy a whole scope into every closure. They notice which outer variables an inner function actually uses and keep only those in a shared "context" object on the heap. Two closures created in the same call share one context, which is why the wallet's <code>spend</code> and <code>earn</code> see the same <code>balance</code>.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `makeIdGenerator(prefix)` that returns a function. Each call returns the prefix followed by a number that goes up by one each time, starting at 1: `user-1`, `user-2` and so on. Two generators must count separately.">
+
+```js
+function makeIdGenerator(prefix) {
+  let n = 1;
+  return () => prefix + "-" + n;
+}
+```
+
+```js
+function makeIdGenerator(prefix) {
+  let n = 0;
+  return () => `${prefix}-${++n}`;
+}
+```
+
+```js
+const user = makeIdGenerator("user");
+const order = makeIdGenerator("order");
+return [user(), user(), order(), user(), order()];
+```
+
+</JsCh>
+
+<JsCh ask="Write `limit(fn, max)` that returns a new function that calls `fn` (with the same arguments) at most `max` times. After that it returns `undefined` without calling `fn`.">
+
+```js
+function limit(fn, max) {
+  return fn;
+}
+```
+
+```js
+function limit(fn, max) {
+  let count = 0;
+  return (...args) => {
+    if (count >= max) return undefined;
+    count++;
+    return fn(...args);
+  };
+}
+```
+
+```js
+const add = (a, b) => a + b;
+const add2 = limit(add, 2);
+return [add2(1, 1), add2(2, 2), add2(3, 3), add2(4, 4)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `makeStack()` that returns an object with `push(x)`, `pop()` and `size()` methods, keeping the items in a private array that can't be reached from outside (the returned object must not have the array as a property).">
+
+```js
+function makeStack() {
+  return { items: [], push(x) { this.items.push(x); }, pop() { return this.items.pop(); }, size() { return this.items.length; } };
+}
+```
+
+```js
+function makeStack() {
+  const items = [];
+  return {
+    push(x) { items.push(x); },
+    pop() { return items.pop(); },
+    size() { return items.length; },
+  };
+}
+```
+
+```js
+const s = makeStack();
+s.push(1); s.push(2); s.push(3);
+const popped = s.pop();
+const keys = Object.keys(s).sort();
+return [popped, s.size(), keys];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is a closure?", ["A function that has finished running", "A function together with the variables from the scope it was created in", "A way to close a browser tab", "A function with no parameters"], 1, "The function keeps a link to its birthplace's variables."],
+  ["`const a = makeCounter(); const b = makeCounter();` Do a and b share a count?", ["Yes", "No, each call to makeCounter creates a new scope", "Only if they're called at the same time", "Only with var"], 1, "Every call makes a fresh set of local variables."],
+  ["A closure captures a variable. The variable changes later. What does the closure see?", ["The old value", "The new value, because it keeps a link to the variable", "undefined", "an error"], 1, "Closures link to variables, not snapshots of their values."],
+  ["Why does a `var` loop counter give every callback the same value?", ["var is slower", "There's only one var variable for the whole loop, and all closures share it", "Callbacks can't read var", "Because of strict mode"], 1, "let makes a new variable for each turn of the loop."],
+  ["What does memoising a function do?", ["Makes it async", "Caches its results so the same input isn't computed twice", "Runs it once only", "Deletes it from memory"], 1, "A closure keeps the cache between calls."],
+]} />
+
+## Exercises
+
+### 1. Click counter
+In a page lab (or a page on your computer) make three buttons. Write `makeClickCounter(button)` that adds a click listener which updates the button's own text to "Clicked N times". Each button must keep its own count, without any global variables.
+
+### 2. Rate limiter
+Write `throttle(fn, ms)` that lets `fn` run at most once every `ms` milliseconds, ignoring calls in between. Test it with `setInterval` calling it every 10 ms while it allows one call per 100 ms. Count how many calls get through in one second.
+
+### 3. A tiny bank
+Extend the wallet into `createAccount(owner)` with `deposit`, `withdraw`, `transfer(toAccount, amount)` and `statement()`. Transfers must use the other account's public methods only. Try to break it from the outside; you shouldn't be able to change a balance without a method.

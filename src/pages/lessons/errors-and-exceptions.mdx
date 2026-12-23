@@ -1,0 +1,343 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Errors and exceptions"
+track: b
+module: b9
+meta: "about 45 minutes · throw · try, catch and finally · the built-in error types · custom error classes · error.cause · validating input · failing fast · stack traces · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Things go wrong: files are missing, users type nonsense, servers time out. JavaScript reports these problems by throwing errors. Learn how to throw your own, catch them where you can do something useful, clean up with finally, make your own error types, and write code that fails loudly and clearly instead of quietly doing the wrong thing."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b9-throw" wide caption="When an error is thrown, JavaScript stops what it's doing and jumps out of function after function until it reaches a <code>try</code> block with a <code>catch</code>. The code it skips never runs." />
+
+## throw
+
+`throw` stops the current function straight away and sends an error up to whoever called it. You can throw any value, but always throw an `Error` object: it carries a message and a stack trace showing where it happened.
+
+<Js title="Throwing an error" expect="error">
+
+```js
+function divide(a, b) {
+  if (b === 0) {
+    throw new Error("Cannot divide by zero");
+  }
+  return a / b;
+}
+
+console.log(divide(10, 2));
+console.log(divide(1, 0));
+console.log("never reached");
+```
+
+</Js>
+
+An error that nobody catches reaches the top and is reported as **Uncaught**. In a browser the page keeps running, but that piece of code stopped half way.
+
+## try and catch
+
+Wrap code that might throw in a `try` block. If anything inside throws, the rest of the `try` block is skipped and the `catch` block runs, with the error in its variable:
+
+<Js title="Catching">
+
+```js
+function parseAge(text) {
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 0 || n > 150) {
+    throw new RangeError(`"${text}" is not a valid age`);
+  }
+  return n;
+}
+
+for (const input of ["42", "abc", "-3", "19"]) {
+  try {
+    const age = parseAge(input);
+    console.log("ok:", age);
+  } catch (err) {
+    console.log("problem:", err.name, "-", err.message);
+  }
+}
+console.log("the loop carried on");
+```
+
+</Js>
+
+The program carried on after each problem, because each one was caught. That's the point: catch errors where you can **do something about them**, such as showing a message, using a default, or retrying.
+
+If you don't need the error object, you can leave out the variable: `catch { ... }`.
+
+## finally
+
+A `finally` block runs **whatever happens**: after the `try` succeeds, after a `catch`, and even if the `try` or `catch` returns or throws. It's the place for cleanup:
+
+<Js title="finally always runs">
+
+```js
+function withLoading(task) {
+  console.log("spinner on");
+  try {
+    return task();
+  } catch (err) {
+    console.log("failed:", err.message);
+    return null;
+  } finally {
+    console.log("spinner off");     // runs before the return above completes
+  }
+}
+
+console.log("result:", withLoading(() => 42));
+console.log("result:", withLoading(() => { throw new Error("network down"); }));
+```
+
+</Js>
+
+## The built-in error types
+
+| Type | Thrown when |
+|---|---|
+| `Error` | the general type; use it or extend it |
+| `TypeError` | a value is the wrong type: calling a non-function, reading a property of `undefined` |
+| `ReferenceError` | using a name that doesn't exist |
+| `SyntaxError` | code (or JSON) can't be parsed |
+| `RangeError` | a number is out of its allowed range |
+| `AggregateError` | several errors at once (from `Promise.any`, station G5) |
+
+Every error has `name`, `message` and `stack`. Check the kind with `instanceof`:
+
+```js
+try {
+  JSON.parse("{bad json}");
+} catch (err) {
+  if (err instanceof SyntaxError) console.log("That isn't valid JSON");
+  else throw err;   // not ours to handle: throw it on
+}
+```
+
+That last line matters: **only catch what you expect**. A catch that swallows every error hides real bugs.
+
+## Your own error types
+
+Extending `Error` lets you add your own information and tell your errors apart:
+
+<Js title="Custom errors">
+
+```js
+class ValidationError extends Error {
+  constructor(field, message) {
+    super(message);
+    this.name = "ValidationError";
+    this.field = field;
+  }
+}
+
+class NotFoundError extends Error {
+  name = "NotFoundError";
+}
+
+function findUser(users, id) {
+  const user = users.find((u) => u.id === id);
+  if (!user) throw new NotFoundError(`No user with id ${id}`);
+  return user;
+}
+
+function rename(user, newName) {
+  if (newName.trim().length < 2) {
+    throw new ValidationError("name", "Name must be at least 2 characters");
+  }
+  return { ...user, name: newName.trim() };
+}
+
+const users = [{ id: 1, name: "Ayesha" }];
+for (const [id, name] of [[1, "Ayesha R"], [1, "A"], [9, "Tom"]]) {
+  try {
+    console.log("renamed:", rename(findUser(users, id), name).name);
+  } catch (err) {
+    if (err instanceof ValidationError) console.log(`fix the ${err.field} field: ${err.message}`);
+    else if (err instanceof NotFoundError) console.log("404:", err.message);
+    else throw err;
+  }
+}
+```
+
+</Js>
+
+## Wrapping errors with cause
+
+When you catch a low-level error and throw a clearer one, pass the original as `cause` so the details aren't lost:
+
+```js
+async function loadSettings() {
+  try {
+    return JSON.parse(await readFile("settings.json"));
+  } catch (err) {
+    throw new Error("Could not load your settings", { cause: err });
+  }
+}
+// later: err.message is friendly; err.cause has the original SyntaxError or file error
+```
+
+## Failing fast
+
+It's tempting to "keep going" when something is wrong: return `null`, use a default, log a warning. Sometimes that's right (a missing profile picture shouldn't crash the page). But for things that should never happen, **fail fast**: throw as soon as you detect the problem, close to its cause, with a clear message. A crash at the right place is far easier to fix than a wrong total three screens later.
+
+```js
+function setVolume(level) {
+  if (typeof level !== "number" || level < 0 || level > 100) {
+    throw new RangeError(`Volume must be 0 to 100, got ${level}`);
+  }
+  // ...
+}
+```
+
+## Reading a stack trace
+
+The `stack` of an error lists the function calls that led to it, newest first, each with a file, line and column:
+
+```text
+TypeError: Cannot read properties of undefined (reading 'name')
+    at greet (app.js:12:22)
+    at renderHeader (app.js:30:5)
+    at init (app.js:51:3)
+```
+
+Read it top down: the error happened in `greet` on line 12, which was called by `renderHeader`, which was called by `init`. Station P6 goes further with the debugger.
+
+<Callout kind="warn" title="Errors in async code">
+<code>try</code> and <code>catch</code> only catch errors thrown while the <code>try</code> block is running. An error inside a <code>setTimeout</code> callback or a promise happens later, after the block has finished. Station G4 shows how <code>await</code> makes <code>try/catch</code> work with async code again.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `safeParse(text, fallback)` that returns the result of `JSON.parse(text)`, or `fallback` if the text isn't valid JSON. Only catch `SyntaxError`s; anything else should still throw.">
+
+```js
+function safeParse(text, fallback) {
+  return JSON.parse(text);
+}
+```
+
+```js
+function safeParse(text, fallback) {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    if (err instanceof SyntaxError) return fallback;
+    throw err;
+  }
+}
+```
+
+```js
+return [safeParse('{"a":1}', {}), safeParse("{oops}", { empty: true }), safeParse("", null), safeParse("[1,2]", [])];
+```
+
+</JsCh>
+
+<JsCh ask="Write `validateUser(u)` that checks `u.name` (a string of at least 2 characters) and `u.age` (an integer from 13 to 120). Instead of stopping at the first problem, collect every problem, and if there are any throw a `ValidationError` (provided) whose `problems` is the list. Return `true` if all is well.">
+
+```js
+class ValidationError extends Error {
+  constructor(problems) {
+    super(problems.join("; "));
+    this.name = "ValidationError";
+    this.problems = problems;
+  }
+}
+function validateUser(u) {
+  if (u.name.length < 2) throw new ValidationError(["name too short"]);
+  return true;
+}
+```
+
+```js
+class ValidationError extends Error {
+  constructor(problems) {
+    super(problems.join("; "));
+    this.name = "ValidationError";
+    this.problems = problems;
+  }
+}
+function validateUser(u) {
+  const problems = [];
+  if (typeof u.name !== "string" || u.name.trim().length < 2) problems.push("name too short");
+  if (!Number.isInteger(u.age) || u.age < 13 || u.age > 120) problems.push("age out of range");
+  if (problems.length) throw new ValidationError(problems);
+  return true;
+}
+```
+
+```js
+const tryIt = (u) => { try { return validateUser(u); } catch (e) { return e instanceof ValidationError ? e.problems : "wrong error: " + e.message; } };
+return [tryIt({ name: "Maya", age: 30 }), tryIt({ name: "M", age: 30 }), tryIt({ name: "M", age: 7 }), tryIt({ age: 200 })];
+```
+
+</JsCh>
+
+<JsCh ask="Write `attempt(fn, tries)` that calls `fn()` up to `tries` times until it doesn't throw, returning the first successful result. If every try throws, throw a new `Error(“All tries failed”)` with the last error as its `cause`.">
+
+```js
+function attempt(fn, tries) {
+  return fn();
+}
+```
+
+```js
+function attempt(fn, tries) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return fn();
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw new Error("All tries failed", { cause: last });
+}
+```
+
+```js
+let n = 0;
+const flaky = () => { n++; if (n < 3) throw new Error("fail " + n); return "ok after " + n; };
+const first = attempt(flaky, 5);
+let second;
+try { attempt(() => { throw new Error("always"); }, 2); } catch (e) { second = [e.message, e.cause.message]; }
+return [first, second];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What happens to the code after a `throw` in the same function?", ["It still runs", "It is skipped", "It runs after the catch", "It runs in finally"], 1, "throw leaves the function immediately."],
+  ["When does a `finally` block run?", ["Only if there was an error", "Only if there was no error", "Always, after try and any catch", "Never if there's a return"], 2, "finally is for cleanup that must always happen."],
+  ["Which error do you get from `undefined.name`?", ["ReferenceError", "TypeError", "SyntaxError", "RangeError"], 1, "You used a value (undefined) in a way it doesn't support."],
+  ["Why rethrow errors you didn't expect in a catch block?", ["To make the program faster", "So real bugs aren't silently hidden", "Because catch can only run once", "It's required by the language"], 1, "Catch what you can handle; let everything else surface."],
+  ["What is `cause` for?", ["To name the error", "To keep the original error when you throw a clearer one", "To retry", "To make errors async"], 1, "`new Error(msg, { cause: err })` keeps the chain of what went wrong."],
+]} />
+
+## Exercises
+
+### 1. Calculator with errors
+Write `calculate(a, op, b)` for `+ - * /` that throws a `TypeError` if `a` or `b` isn't a number, a `RangeError` for division by zero, and an `Error` for an unknown operator. Write a loop over ten test cases that catches each error and logs a friendly message for each type.
+
+### 2. Error hierarchy
+Design a small set of error classes for an online shop: `ShopError` as a base, then `OutOfStockError` (with the product), `PaymentError` (with a reason code) and `AddressError` (with the field). Write a checkout function that can throw each, and a handler that shows a different message for each.
+
+### 3. Find the swallowed error
+This code always says "Saved!" even when saving fails. Explain why, and fix it:
+
+```js
+function save(data) {
+  try {
+    if (!data.title) throw new Error("No title");
+    storage.push(data);
+  } catch (e) {}
+  return "Saved!";
+}
+```

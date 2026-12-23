@@ -1,0 +1,272 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Destructuring and spread"
+track: b
+module: b5
+meta: "about 40 minutes · array destructuring · object destructuring · defaults and renaming · nested patterns · rest elements · spread into arrays, objects and calls · options objects · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Destructuring pulls values out of arrays and objects into variables in one step. Spread does the opposite: it unpacks an array or object into a new one. Together they make modern JavaScript short and clear, and you'll see them in almost every file you read."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="b5-destructure" wide caption="Array destructuring works by position: skip a slot with an empty comma, and collect the rest with <code>...</code>. Object destructuring works by name: pick the properties you want, rename them, and give defaults for missing ones." />
+
+## Array destructuring
+
+Put a pattern of variable names in square brackets on the left of `=`, and each one gets the item in the same position:
+
+<Js title="By position">
+
+```js
+const point = [3, 7];
+const [x, y] = point;
+console.log(x, y);
+
+const [first, , third] = ["gold", "silver", "bronze"];
+console.log(first, third);
+
+const [winner, ...others] = ["Maya", "Rafi", "Ayesha", "Tom"];
+console.log(winner, others);
+
+const [a = 1, b = 2] = [10];          // defaults for missing items
+console.log(a, b);
+
+let p = "left", q = "right";
+[p, q] = [q, p];                      // swap without a temp variable
+console.log(p, q);
+```
+
+</Js>
+
+It works with anything iterable, not just arrays: `const [firstChar] = "hello"` gives `"h"`. You'll meet it constantly with functions that return pairs, such as `Object.entries` and React's `useState`.
+
+## Object destructuring
+
+Put names in curly braces, and each one gets the property with the same name:
+
+<Js title="By name">
+
+```js
+const user = { name: "Ayesha", age: 19, city: "Dhaka", email: null };
+
+const { name, age } = user;
+console.log(name, age);
+
+const { city: town } = user;                  // rename: town, not city
+console.log(town);
+
+const { phone = "no phone", email = "none" } = user;
+console.log(phone, email);                    // default only for undefined, not null
+
+const { name: n, ...rest } = user;            // the remaining properties
+console.log(n, rest);
+```
+
+</Js>
+
+A default only kicks in when the value is `undefined`. `email` is `null` above, so it stays `null`.
+
+## Nested patterns
+
+Patterns can follow the shape of nested data:
+
+```js
+const order = {
+  id: 42,
+  customer: { name: "Rafi", address: { city: "Sylhet" } },
+  items: [{ sku: "TEA", qty: 2 }, { sku: "RICE", qty: 1 }],
+};
+
+const {
+  id,
+  customer: { name, address: { city } },
+  items: [firstItem],
+} = order;
+// id 42, name "Rafi", city "Sylhet", firstItem { sku: "TEA", qty: 2 }
+```
+
+Only the innermost names become variables: `customer` and `address` above are just the path. If any part of the path is missing, destructuring throws, so keep deep patterns for data you trust, or add defaults (`address: { city } = {}`).
+
+## In function parameters
+
+The most common use of all: destructure an argument right in the parameter list. Combined with defaults, this gives you named, optional arguments:
+
+<Js title="Options objects">
+
+```js
+function createButton({ label, colour = "blue", size = "medium", disabled = false } = {}) {
+  return `<button class="${colour} ${size}"${disabled ? " disabled" : ""}>${label}</button>`;
+}
+
+console.log(createButton({ label: "Save" }));
+console.log(createButton({ label: "Delete", colour: "red", size: "small" }));
+console.log(createButton({ size: "large", label: "Go", disabled: true }));
+
+// with arrays of pairs
+const prices = { tea: 120, rice: 80 };
+for (const [item, price] of Object.entries(prices)) {
+  console.log(item, price);
+}
+console.log([[1, 2], [3, 4]].map(([a, b]) => a + b));
+```
+
+</Js>
+
+Callers name each setting, can leave any out, and can put them in any order. The `= {}` at the end lets you call `createButton()` with nothing at all.
+
+## Spread
+
+Three dots in a different place do the opposite job. **Spread** unpacks an array's items or an object's properties into a new array, a new object, or a function call:
+
+<Js title="Spread">
+
+```js
+const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+const weekend = ["Sat", "Sun"];
+const week = [...weekdays, ...weekend];
+console.log(week);
+
+const copy = [...weekdays];                 // a shallow copy
+console.log(copy !== weekdays);
+
+console.log(Math.max(...[4, 9, 2]));        // spread into arguments
+console.log([..."hello"]);                  // a string into characters
+console.log([...new Set([1, 1, 2, 3, 3])]); // remove duplicates
+
+const defaults = { theme: "light", fontSize: 16, sound: true };
+const saved = { fontSize: 20 };
+const settings = { ...defaults, ...saved, sound: false };
+console.log(settings);                       // later properties win
+```
+
+</Js>
+
+With objects, order matters: properties spread later overwrite earlier ones with the same name. `{ ...defaults, ...userChoices }` is the standard way to merge settings.
+
+### Updating without changing
+
+Spread is how you make an updated **copy** instead of changing the original, the style used throughout React and other frameworks:
+
+```js
+const user = { name: "Maya", age: 29, tags: ["admin"] };
+const older = { ...user, age: user.age + 1 };          // a new object
+const tagged = { ...user, tags: [...user.tags, "vip"] }; // copy the nested array too
+const withoutAge = (({ age, ...rest }) => rest)(user);  // remove a property
+```
+
+<Callout kind="warn" title="Spread is shallow">
+<code>&#123; ...user &#125;</code> copies the top-level properties only. A nested object or array is still shared between the copy and the original, which is why <code>tagged</code> above spreads <code>user.tags</code> again. Station B15 shows <code>structuredClone</code> for full deep copies.
+</Callout>
+
+### Rest or spread?
+
+The same `...` means two things:
+
+- **Rest** gathers many into one: on the **left** of `=` or in a **parameter list** (`function f(...args)`, `const [a, ...rest] = list`).
+- **Spread** expands one into many: on the **right** of `=`, in an array or object literal, or in a **call** (`f(...args)`).
+
+## Challenges
+
+<JsCh ask="Write `describe(person)` that uses destructuring in the parameter to pick out `name`, `age` and `city`, with `city` defaulting to `unknown`, and returns `Name (age) from city`.">
+
+```js
+function describe(person) {
+  return person.name;
+}
+```
+
+```js
+function describe({ name, age, city = "unknown" }) {
+  return `${name} (${age}) from ${city}`;
+}
+```
+
+```js
+return [describe({ name: "Ayesha", age: 19, city: "Dhaka" }), describe({ name: "Tom", age: 40 }), describe({ age: 7, name: "Lee", job: "student" })];
+```
+
+</JsCh>
+
+<JsCh ask="Write `mergeSettings(defaults, user)` that returns a new object with the user's settings over the defaults, without changing either argument. Also make `nested.colours` the defaults' colours followed by the user's colours (if any).">
+
+```js
+function mergeSettings(defaults, user) {
+  return Object.assign(defaults, user);
+}
+```
+
+```js
+function mergeSettings(defaults, user) {
+  return {
+    ...defaults,
+    ...user,
+    nested: { ...defaults.nested, colours: [...defaults.nested.colours, ...(user.nested?.colours ?? [])] },
+  };
+}
+```
+
+```js
+const d = { theme: "light", size: 16, nested: { colours: ["red"] } };
+const u = { size: 20, nested: { colours: ["blue"] } };
+const r = mergeSettings(d, u);
+const r2 = mergeSettings(d, { theme: "dark" });
+return [r, r2, d];
+```
+
+</JsCh>
+
+<JsCh ask="`scores` is an array of `[name, points]` pairs. Using destructuring, build `top`: the name of the player with the most points, and `others`: an array of everyone else's names, highest points first.">
+
+```js
+const scores = [["Rafi", 30], ["Maya", 55], ["Tom", 12], ["Ayesha", 41]];
+const top = scores[0];
+const others = [];
+```
+
+```js
+const scores = [["Rafi", 30], ["Maya", 55], ["Tom", 12], ["Ayesha", 41]];
+const [[top], ...rest] = scores.toSorted(([, a], [, b]) => b - a);
+const others = rest.map(([name]) => name);
+```
+
+```js
+return [top, others];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`const [a, , c] = [1, 2, 3];` What is c?", ["2", "3", "undefined", "an error"], 1, "The empty slot skips the second item."],
+  ["`const { x: y } = { x: 5 };` Which variable is created?", ["x", "y", "both", "neither"], 1, "`x: y` means take property x and call the variable y."],
+  ["`const { n = 10 } = { n: null };` What is n?", ["10", "null", "undefined", "an error"], 1, "Defaults only apply when the value is undefined."],
+  ["What does `{ ...a, ...b }` do when both have a `colour` property?", ["Throws an error", "Keeps a's colour", "Keeps b's colour", "Makes an array of both"], 2, "Properties spread later win."],
+  ["In `function f(...args)`, the three dots are...", ["spread", "rest: they gather the arguments into an array", "a syntax error", "optional chaining"], 1, "In a parameter list, ... gathers. In a call, it spreads."],
+]} />
+
+## Exercises
+
+### 1. Clean up old code
+Rewrite this with destructuring and spread, without changing what it does:
+
+```js
+function show(config) {
+  var title = config.title;
+  var width = config.width !== undefined ? config.width : 300;
+  var tags = config.tags.slice();
+  tags.push("new");
+  return title + " " + width + " " + tags.join(",");
+}
+```
+
+### 2. Immutable to-do list
+Write `addTodo(list, text)`, `toggleTodo(list, id)` and `removeTodo(list, id)` for an array of `{ id, text, done }`. None of them may change the array or objects they were given; check this by comparing with `===` afterwards.
+
+### 3. Coordinates
+Write `distance([x1, y1], [x2, y2])` and `midpoint([x1, y1], [x2, y2])` using destructuring in the parameters. Then use them with an array of points to find the longest single step in a path.
