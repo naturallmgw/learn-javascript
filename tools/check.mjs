@@ -25,6 +25,26 @@ globalThis.postMessage = (m) => parentPort.postMessage(m);
 const handlers = [];
 globalThis.addEventListener = (ev, fn) => { if (ev === 'unhandledrejection') handlers.push(fn); };
 process.on('unhandledRejection', (reason) => handlers.forEach((fn) => fn({ reason, preventDefault() {} })));
+// a browser-like Worker made from a Blob URL, so worker labs can be checked in Node
+{
+  const WT = require('node:worker_threads');
+  const blobs = new Map(); let nb = 0;
+  const NodeBlob = globalThis.Blob;
+  globalThis.Blob = class extends NodeBlob { constructor(parts = [], opts) { super(parts, opts); this._src = parts.map((p) => (typeof p === 'string' ? p : '')).join(''); } };
+  const mk = URL.createObjectURL;
+  URL.createObjectURL = (b) => { const u = 'blob:check/' + ++nb; blobs.set(u, b._src ?? ''); return u; };
+  globalThis.Worker = class {
+    constructor(url) {
+      const code = blobs.get(String(url)) ?? '';
+      this.w = new WT.Worker("const { parentPort } = require('node:worker_threads'); globalThis.self = globalThis; globalThis.postMessage = (m, t) => parentPort.postMessage(m, t); parentPort.on('message', (d) => { if (typeof self.onmessage === 'function') self.onmessage({ data: d }); });\\n" + code, { eval: true });
+      this.w.on('message', (d) => this.onmessage && this.onmessage({ data: d }));
+      this.w.on('error', (e) => this.onerror && this.onerror(e));
+      this.w.unref();
+    }
+    postMessage(d, t) { this.w.postMessage(d, t); }
+    terminate() { this.w.terminate(); }
+  };
+}
 `;
 function runJs(code, { check, sloppy, limit = 8000 } = {}) {
   return new Promise((resolve) => {
@@ -60,7 +80,7 @@ function runPage(parts, limit = 6000) {
 
 const attrs = (s) => { const o = {}; for (const m of s.matchAll(/(\w+)=(?:"([^"]*)"|\{([^}]*)\})/g)) o[m[1]] = m[2] ?? m[3]; for (const m of s.matchAll(/\s(\w+)(?=\s|$)/g)) if (!(m[1] in o)) o[m[1]] = true; return o; };
 const fences = (s) => [...s.matchAll(/```[\w-]*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
-const blocksOf = (src, tag) => [...src.matchAll(new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ a: attrs(m[1]), code: fences(m[2]), line: src.slice(0, m.index).split('\n').length }));
+const blocksOf = (src, tag) => [...src.matchAll(new RegExp(`<${tag}\\b((?:"[^"]*"|\\{[^}]*\\}|[^>"{])*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ a: attrs(m[1]), code: fences(m[2]), line: src.slice(0, m.index).split('\n').length }));
 
 const only = process.argv.slice(2).filter((a) => !a.startsWith('-'));
 const verbose = process.argv.includes('-v');
@@ -91,7 +111,7 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   }
   if ((src.match(/^### \d\. /gm) || []).length < 3) err('fewer than 3 exercises');
   for (const m of src.matchAll(/<(Fig|Callout)\b[^>]*\\"/g)) err(`\\" inside a ${m[1]} attribute (breaks the build)`);
-  for (const m of src.matchAll(/^<(JsCh|DomCh|TsCh|Js|Dom|Ts)\b.*$/gm)) if (!/^<\w+(\s+\w+=("[^"]*"|\{[^}]*\}))*\s*\/?>$/.test(m[0])) err(`opening tag looks broken (a straight quote inside an attribute?): ${m[0].slice(0, 90)}`);
+  for (const m of src.matchAll(/^<(JsCh|DomCh|TsCh|Js|Dom|Ts)\b.*$/gm)) if (!/^<\w+(\s+\w+(=("[^"]*"|\{[^}]*\}))?)*\s*\/?>$/.test(m[0])) err(`opening tag looks broken (a straight quote inside an attribute?): ${m[0].slice(0, 90)}`);
   for (const m of src.matchAll(/<code>[^<]*[{}][^<]*<\/code>/g)) err(`braces inside <code> break MDX; write &#123; &#125;: ${m[0].slice(0, 60)}`);
   const nlab = (src.match(/^<(Js|Dom|Ts)\b/gm) || []).length;
   const ml = /· (\d+) labs? ·/.exec(fm[1]);

@@ -1,0 +1,315 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "async and await"
+track: c
+module: c4
+meta: "about 45 minutes · async functions · await · try and catch with await · in sequence or in parallel · async loops · top-level await · the forEach trap · common mistakes · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "async and await let you write asynchronous code that reads like ordinary step-by-step code: wait for this, then do that. Underneath it's still promises and the event loop, but the code is flatter, errors are caught with plain try and catch, and loops just work. Learn how to use them well, and the mistakes that make async code slow or broken."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c4-parallel" wide caption="Awaiting one call after another adds up the waits. When the calls don't depend on each other, start them all first and await them together: the total is just the slowest one." />
+
+## async functions and await
+
+Put `async` in front of a function and two things change:
+
+1. It **always returns a promise**. Returning a value fulfils the promise; throwing rejects it.
+2. Inside it, you can write `await somePromise`, which **pauses this function** until the promise settles and then gives you its value (or throws its error).
+
+<Js title="The same steps, three ways">
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const getUser = (id) => wait(20, { id, name: "Maya" });
+const getOrders = (user) => wait(20, [{ id: "A-17" }, { id: "A-18" }]);
+const getDelivery = (order) => wait(20, "out for delivery");
+
+async function showDelivery(userId) {
+  const user = await getUser(userId);
+  const orders = await getOrders(user);
+  const status = await getDelivery(orders[0]);
+  return `${user.name}'s order ${orders[0].id} is ${status}`;
+}
+
+showDelivery(7).then(console.log);
+console.log("showDelivery returned a promise straight away:", showDelivery(7) instanceof Promise);
+```
+
+</Js>
+
+`await` only pauses the async function it's in. The rest of the program (other code, clicks, timers) keeps running while it waits; that's why the second `console.log` appeared first. When the promise settles, the function carries on from where it paused, as a microtask (station G1).
+
+## Errors: try and catch work again
+
+A rejected promise makes `await` **throw**, so ordinary `try`, `catch` and `finally` handle async errors:
+
+<Js title="try/catch with await">
+
+```js
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function loadProfile(id) {
+  await wait(10);
+  if (id < 0) throw new Error(`No profile ${id}`);   // rejects the returned promise
+  return { id, name: "Rafi" };
+}
+
+async function main() {
+  for (const id of [3, -1]) {
+    try {
+      console.log("loading", id);
+      const p = await loadProfile(id);
+      console.log("got", p.name);
+    } catch (err) {
+      console.log("could not load:", err.message);
+    } finally {
+      console.log("hide the spinner for", id);
+    }
+  }
+}
+main();
+```
+
+</Js>
+
+Compared with `.then().catch()` chains, this is easier to follow when there are conditions, loops and several steps, which is why most modern code uses `async`/`await`.
+
+## In sequence or in parallel
+
+Each `await` waits for one thing. If you write several in a row, they run **one after another**, even when they don't need each other. That can make code many times slower than necessary:
+
+<Js title="Slow and fast">
+
+```js
+const fetchLike = (name, ms) => new Promise((r) => setTimeout(() => r(name), ms));
+
+async function oneByOne() {
+  const t = performance.now();
+  const a = await fetchLike("weather", 60);
+  const b = await fetchLike("news", 40);
+  const c = await fetchLike("scores", 50);
+  console.log("one by one:", [a, b, c], Math.round(performance.now() - t), "ms");
+}
+
+async function together() {
+  const t = performance.now();
+  const [a, b, c] = await Promise.all([
+    fetchLike("weather", 60),
+    fetchLike("news", 40),
+    fetchLike("scores", 50),
+  ]);
+  console.log("together:  ", [a, b, c], Math.round(performance.now() - t), "ms");
+}
+
+await oneByOne();
+await together();
+```
+
+</Js>
+
+The trick in `together` is that all three calls **start** before anything is awaited; `Promise.all` then waits for all of them. Use sequence only when a step needs the result of the one before. Station G5 covers `Promise.all` and its siblings in detail.
+
+## Loops
+
+A normal `for` or `for...of` loop with `await` inside runs its steps **one at a time**, in order. That's exactly what you want when order matters, or when you mustn't send too many requests at once:
+
+```js
+for (const id of userIds) {
+  const user = await loadUser(id);    // waits for each before the next
+  console.log(user.name);
+}
+```
+
+To do them all at once instead, `map` to promises and await them together:
+
+```js
+const users = await Promise.all(userIds.map((id) => loadUser(id)));
+```
+
+### The forEach trap
+
+`forEach` doesn't wait for async callbacks. It calls each one, ignores the promises they return, and finishes immediately:
+
+<Js title="forEach doesn't await">
+
+```js
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+
+[3, 1, 2].forEach(async (n) => {
+  await wait(n * 10);
+  results.push(n);
+});
+console.log("after forEach:", results);   // empty: nothing has finished
+
+await wait(50);
+console.log("a bit later:", results);     // finished in timing order, not array order
+
+const ordered = [];
+for (const n of [3, 1, 2]) {
+  await wait(n * 10);
+  ordered.push(n);
+}
+console.log("for...of:", ordered);
+```
+
+</Js>
+
+Never pass an `async` function to `forEach`. Use `for...of` for one at a time, or `Promise.all` with `map` for all at once. (`map` with an async callback gives you an array of **promises**, which is what `Promise.all` wants.)
+
+## Top-level await
+
+In ES modules (station P1), and in the console labs on this site, you can use `await` outside any function. The module simply finishes loading when the awaited promise settles:
+
+```js
+// in a module
+const config = await fetch("/config.json").then((r) => r.json());
+```
+
+In a classic script or inside a normal (non-async) function, `await` is a syntax error.
+
+## Common mistakes
+
+| Mistake | What happens | Fix |
+|---|---|---|
+| forgetting `await` | you get a promise instead of the value: `user.name` is `undefined` | add `await` |
+| `await` in a non-async function | `SyntaxError` | mark the function `async` |
+| `async` callback in `forEach` | nothing waits | `for...of` or `Promise.all` |
+| awaiting independent calls one by one | slow | start them, then `Promise.all` |
+| no `try/catch` and nobody awaits the call | "Uncaught (in promise)" | catch where you can handle it |
+| making everything `async` "just in case" | extra promises, confusing callers | only when there's something to await |
+
+<Callout kind="deep" title="What await really does">
+<code>await x</code> is roughly <code>x.then(rest of the function)</code>. The engine saves the function's state, returns to the event loop, and resumes the function in a microtask when <code>x</code> settles. That's why async functions can never block the page while waiting, and why <code>await</code> on a value that isn't a promise still takes one trip through the microtask queue.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Rewrite `getTotal` with `async` and `await` (no `.then`) so it returns a promise of the order total: the user's first order's items' prices added up.">
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const getUser = (id) => wait(10, { id, orderIds: [5, 9] });
+const getOrder = (id) => wait(10, { id, items: [{ price: 120 }, { price: 80 }, { price: 45 }] });
+
+function getTotal(userId) {
+  getUser(userId);
+  return 0;
+}
+```
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const getUser = (id) => wait(10, { id, orderIds: [5, 9] });
+const getOrder = (id) => wait(10, { id, items: [{ price: 120 }, { price: 80 }, { price: 45 }] });
+
+async function getTotal(userId) {
+  const user = await getUser(userId);
+  const order = await getOrder(user.orderIds[0]);
+  return order.items.reduce((sum, item) => sum + item.price, 0);
+}
+```
+
+```js
+const p = getTotal(1);
+return [p instanceof Promise, await p];
+```
+
+</JsCh>
+
+<JsCh ask="`loadAll(ids)` loads each id with `load(id)` one after another, which is slow. Make it load them all at the same time and still return the results in the same order as `ids`. The check also measures the time: it must take well under 100 ms.">
+
+```js
+const load = (id) => new Promise((r) => setTimeout(() => r(`item ${id}`), 40));
+async function loadAll(ids) {
+  const out = [];
+  for (const id of ids) out.push(await load(id));
+  return out;
+}
+```
+
+```js
+const load = (id) => new Promise((r) => setTimeout(() => r(`item ${id}`), 40));
+async function loadAll(ids) {
+  return Promise.all(ids.map((id) => load(id)));
+}
+```
+
+```js
+const t = performance.now();
+const items = await loadAll([1, 2, 3, 4, 5]);
+const fast = performance.now() - t < 100;
+return [items, fast];
+```
+
+</JsCh>
+
+<JsCh ask="Write `firstWorking(urls, fetchFn)` that tries each URL in order with `await fetchFn(url)` and returns the first result that doesn't throw. If they all fail, throw `new Error(“All failed”)`. Use a `for...of` loop with try and catch.">
+
+```js
+async function firstWorking(urls, fetchFn) {
+  return fetchFn(urls[0]);
+}
+```
+
+```js
+async function firstWorking(urls, fetchFn) {
+  for (const url of urls) {
+    try {
+      return await fetchFn(url);
+    } catch {
+      // try the next one
+    }
+  }
+  throw new Error("All failed");
+}
+```
+
+```js
+const fake = async (url) => { await new Promise((r) => setTimeout(r, 5)); if (url.includes("down")) throw new Error("down"); return `data from ${url}`; };
+const a = await firstWorking(["https://down.example", "https://mirror.example", "https://other.example"], fake);
+let b;
+try { await firstWorking(["https://down1", "https://down2"], fake); } catch (e) { b = e.message; }
+return [a, b];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does an async function return?", ["Its value directly", "Always a promise", "undefined", "A generator"], 1, "Return fulfils the promise; throw rejects it."],
+  ["What does `await` pause?", ["The whole page", "Only the async function it's in", "All JavaScript", "Nothing"], 1, "Other code and events keep running while it waits."],
+  ["How do you catch an error from `await somePromise`?", ["With .catch only", "With try and catch around the await", "You can't", "With finally"], 1, "A rejection makes await throw."],
+  ["Why is `[...].forEach(async (x) => { await ... })` a trap?", ["It's a syntax error", "forEach doesn't wait for the async callbacks", "It runs in reverse", "It only runs the first item"], 1, "Use for...of or Promise.all with map."],
+  ["Three independent requests take 50, 60 and 70 ms. Awaited one by one they take about...", ["70 ms", "180 ms", "60 ms", "0 ms"], 1, "In sequence the waits add up; with Promise.all it's about 70 ms."],
+]} />
+
+## Exercises
+
+### 1. Convert a chain
+Take your solution to the promise chain exercise in station G3 and rewrite it with `async`/`await`. Then add a `try/catch/finally` that shows and hides a loading message in a page lab.
+
+### 2. Progress messages
+Write an async function that "installs" five packages, each taking a random 100 to 500 ms, one after another, logging `Installing 2 of 5: lodash...` and a final summary with the total time. Then make it install them all at once and log each as it finishes.
+
+### 3. Spot the bugs
+Find and fix the four problems in this code:
+
+```js
+function getNames(ids) {
+  const names = [];
+  ids.forEach(async (id) => {
+    const user = loadUser(id);
+    names.push(user.name);
+  });
+  return names;
+}
+```

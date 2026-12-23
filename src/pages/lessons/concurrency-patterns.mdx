@@ -1,0 +1,307 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Concurrency patterns"
+track: c
+module: c5
+meta: "about 55 minutes · Promise.all, allSettled, race and any · timeouts · retries with backoff · limiting how many run at once · cancelling with AbortController · queues · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Real apps juggle many async jobs: load ten things at once, give up on a slow server, retry a flaky one, cancel a search when the user types again, never hit an API with a hundred requests at the same moment. Learn the four promise combinators and the handful of patterns built from them that solve all of these."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c5-pool" wide caption="A concurrency limit of 3: nine downloads share three slots. Whenever one finishes, the next in line starts in the free slot, so at most three run at any moment." />
+
+## The four combinators
+
+Each takes an array (any iterable) of promises and returns one promise:
+
+| Method | Fulfils when | Rejects when | Gives you |
+|---|---|---|---|
+| `Promise.all` | **all** fulfil | **any one** rejects (fail fast) | array of values, in order |
+| `Promise.allSettled` | all have settled, either way | never | array of `{ status, value }` or `{ status, reason }` |
+| `Promise.race` | the **first** to settle fulfils | the first to settle rejects | that one result |
+| `Promise.any` | the **first** to fulfil | **all** reject | the first value, or an `AggregateError` |
+
+<Js title="All four">
+
+```js
+const ok = (v, ms) => new Promise((r) => setTimeout(() => r(v), ms));
+const fail = (msg, ms) => new Promise((_, j) => setTimeout(() => j(new Error(msg)), ms));
+
+console.log("all:", await Promise.all([ok("a", 30), ok("b", 10), ok("c", 20)]));
+
+try {
+  await Promise.all([ok("a", 30), fail("b broke", 10), ok("c", 20)]);
+} catch (e) {
+  console.log("all rejected:", e.message);
+}
+
+const settled = await Promise.allSettled([ok("a", 30), fail("b broke", 10)]);
+console.log("allSettled:", settled.map((s) => s.status === "fulfilled" ? s.value : s.reason.message));
+
+console.log("race:", await Promise.race([ok("slow", 30), ok("fast", 10)]));
+console.log("any:", await Promise.any([fail("x", 5), ok("first success", 20), ok("later", 30)]));
+
+try {
+  await Promise.any([fail("x", 5), fail("y", 10)]);
+} catch (e) {
+  console.log("any rejected:", e.name, e.errors.map((x) => x.message));
+}
+```
+
+</Js>
+
+Which to choose:
+
+- **all**: you need every result, and one failure ruins the whole job (loading the parts of a page that can't work without each other).
+- **allSettled**: you want every outcome, good or bad (sending 20 emails and reporting which failed).
+- **race**: whichever finishes first wins, often against a timer (timeouts).
+- **any**: you only need one success from several sources (the fastest of three mirrors).
+
+Note that `Promise.all` rejecting early doesn't **stop** the other promises: they keep running, their results are just ignored. Stopping work needs cancellation, further down.
+
+## Timeouts
+
+A timeout is a race between the real work and a timer that rejects:
+
+```js
+function withTimeout(promise, ms) {
+  let id;
+  const timer = new Promise((_, reject) => {
+    id = setTimeout(() => reject(new Error(`Timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timer]).finally(() => clearTimeout(id));
+}
+```
+
+The `finally` clears the timer when the work wins, so it doesn't keep the program busy. For `fetch`, the browser has a built-in way: `fetch(url, { signal: AbortSignal.timeout(5000) })`.
+
+## Retries with backoff
+
+Networks are flaky. Retrying straight away often fails again, so good clients wait longer after each failure (**exponential backoff**) and add a little randomness (**jitter**) so that thousands of clients don't all retry at the same moment:
+
+<Js title="Retry with exponential backoff">
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function retry(task, { tries = 4, base = 20 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await task(attempt);
+    } catch (err) {
+      if (attempt >= tries) throw err;
+      const delay = base * 2 ** (attempt - 1) + Math.random() * base;
+      console.log(`attempt ${attempt} failed (${err.message}), waiting ${Math.round(delay)} ms`);
+      await sleep(delay);
+    }
+  }
+}
+
+const flaky = async (attempt) => {
+  if (attempt < 3) throw new Error("server busy");
+  return "saved!";
+};
+console.log(await retry(flaky));
+```
+
+</Js>
+
+Only retry errors that might go away (timeouts, "server busy", HTTP 503). Retrying "wrong password" or "not found" just wastes time. And only retry actions that are safe to repeat: retrying a payment that might have gone through is how people get charged twice.
+
+## Limiting concurrency
+
+`Promise.all(items.map(load))` starts **everything** at once. With 500 images, that's 500 requests at the same moment: the server may refuse, and the browser queues them anyway. A **pool** runs at most N at a time:
+
+<Js title="A pool of workers">
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;                 // take the next item (safe: one thread)
+      results[i] = await fn(items[i], i);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+let running = 0, most = 0;
+const download = async (name) => {
+  running++; most = Math.max(most, running);
+  await sleep(10 + Math.random() * 30);
+  running--;
+  return name.toUpperCase();
+};
+
+const files = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+const out = await mapLimit(files, 3, download);
+console.log(out, "| most at once:", most);
+```
+
+</Js>
+
+Three "workers" each pull the next item until the list is empty. Because JavaScript runs one thing at a time, `next++` can never be taken by two workers at once: no locks needed.
+
+## Cancelling with AbortController
+
+An **AbortController** is the standard way to cancel async work. Its `signal` is passed to the work; calling `controller.abort()` tells everyone listening to stop. `fetch` understands signals natively, and you can make your own functions understand them too:
+
+<Js title="Cancel the old search">
+
+```js
+function fakeSearch(query, { signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const id = setTimeout(() => resolve(`results for "${query}"`), 40);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(id);
+      reject(signal.reason);
+    });
+  });
+}
+
+let controller;
+async function search(query) {
+  controller?.abort(new DOMException("replaced by a newer search", "AbortError"));
+  controller = new AbortController();
+  try {
+    console.log(await fakeSearch(query, { signal: controller.signal }));
+  } catch (err) {
+    if (err.name === "AbortError") console.log(`cancelled "${query}"`);
+    else throw err;
+  }
+}
+
+search("j");
+search("ja");
+await search("java");
+```
+
+</Js>
+
+Each new search cancels the one before, so a slow, old response can never overwrite a newer one. That bug, out-of-order responses, is one of the most common in search boxes.
+
+Useful helpers: `AbortSignal.timeout(ms)` gives a signal that aborts by itself, and `AbortSignal.any([s1, s2])` combines signals.
+
+<Callout kind="tip" title="Queues">
+When jobs arrive over time (uploads added one by one, messages to send), keep them in an array and let a fixed number of workers pull from it, like <code>mapLimit</code> above. Libraries such as p-limit and p-queue package this pattern with priorities and pause and resume.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `loadDashboard(loaders)` where `loaders` is an object like `{ weather: fn, news: fn }` and each function returns a promise. Run them all at once and return an object with the same keys: the value for those that fulfilled, and `null` for those that rejected.">
+
+```js
+async function loadDashboard(loaders) {
+  const out = {};
+  for (const [k, fn] of Object.entries(loaders)) out[k] = await fn();
+  return out;
+}
+```
+
+```js
+async function loadDashboard(loaders) {
+  const entries = Object.entries(loaders);
+  const settled = await Promise.allSettled(entries.map(([, fn]) => fn()));
+  return Object.fromEntries(entries.map(([k], i) => [k, settled[i].status === "fulfilled" ? settled[i].value : null]));
+}
+```
+
+```js
+const ok = (v) => () => new Promise((r) => setTimeout(() => r(v), 10));
+const bad = () => Promise.reject(new Error("down"));
+return await loadDashboard({ weather: ok("sunny"), news: bad, scores: ok([3, 1]) });
+```
+
+</JsCh>
+
+<JsCh ask="Write `fastest(sources)` that calls every function in `sources` (each returns a promise) and fulfils with the first successful value. Failures should be ignored unless every source fails, in which case reject with an error whose message is `No source worked`.">
+
+```js
+async function fastest(sources) {
+  return Promise.race(sources.map((s) => s()));
+}
+```
+
+```js
+async function fastest(sources) {
+  try {
+    return await Promise.any(sources.map((s) => s()));
+  } catch {
+    throw new Error("No source worked");
+  }
+}
+```
+
+```js
+const after = (ms, v, fail) => () => new Promise((r, j) => setTimeout(() => (fail ? j(new Error(v)) : r(v)), ms));
+const a = await fastest([after(5, "broken mirror", true), after(30, "slow"), after(15, "quick")]);
+let b;
+try { await fastest([after(5, "x", true), after(8, "y", true)]); } catch (e) { b = e.message; }
+return [a, b];
+```
+
+</JsCh>
+
+<JsCh ask="Write `mapLimit(items, limit, fn)` that calls the async `fn(item)` for every item with at most `limit` running at once, and returns the results in the original order. The check records the most calls that ran at the same time.">
+
+```js
+async function mapLimit(items, limit, fn) {
+  return Promise.all(items.map(fn));
+}
+```
+
+```js
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+```
+
+```js
+let running = 0, most = 0;
+const job = async (n) => { running++; most = Math.max(most, running); await new Promise((r) => setTimeout(r, 5 + (n % 3) * 5)); running--; return n * n; };
+const out = await mapLimit([1, 2, 3, 4, 5, 6, 7], 2, job);
+return [out, most];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which combinator rejects as soon as any one promise rejects?", ["Promise.allSettled", "Promise.all", "Promise.any", "none"], 1, "all fails fast; allSettled never rejects."],
+  ["You need the first successful answer from three mirrors. Which combinator?", ["Promise.all", "Promise.race", "Promise.any", "Promise.allSettled"], 2, "race would also settle on the first failure; any ignores failures until all fail."],
+  ["When Promise.all rejects early, what happens to the other promises?", ["They're cancelled", "They keep running; their results are ignored", "They're retried", "They reject too"], 1, "Promises can't be stopped from outside; use AbortController for real cancellation."],
+  ["Why add backoff between retries?", ["To make code shorter", "To give a struggling server time and avoid hammering it", "Because promises require it", "To cancel requests"], 1, "Wait longer after each failure, plus some randomness."],
+  ["What does `controller.abort()` do?", ["Throws in every function", "Signals every operation holding its signal to stop", "Closes the page", "Clears all timers"], 1, "fetch and your own code can listen to the signal and stop."],
+]} />
+
+## Exercises
+
+### 1. Image gallery loader
+In a page lab, load 12 images (use `https://picsum.photos/200?random=N`) with at most 3 at a time, showing a placeholder until each one arrives and a count of loaded, failed and waiting images. Add a Cancel button that aborts the rest.
+
+### 2. Polite polling
+Write `poll(check, { interval, timeout, signal })` that calls an async `check()` every `interval` ms until it returns true, rejects if `timeout` passes first, and stops cleanly if the signal aborts.
+
+### 3. A job queue
+Build a `JobQueue` class with `add(asyncFn)` that returns a promise of that job's result, a concurrency limit, and `pause()` and `resume()`. Add 10 jobs with random durations and log when each starts and ends.

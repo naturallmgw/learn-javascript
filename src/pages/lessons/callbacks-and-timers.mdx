@@ -1,0 +1,298 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Callbacks and timers"
+track: c
+module: c2
+meta: "about 40 minutes · callbacks · setTimeout and setInterval · clearing timers · callback hell · error-first callbacks · debounce and throttle · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The oldest way to handle something that finishes later is to hand over a function and say: call this when you're done. That function is a callback. Learn how timers use callbacks, how to cancel them, why deeply nested callbacks became known as callback hell, and two timing tricks every interface needs: debounce and throttle."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c2-debounce" wide caption="Each dot on the top line is a key press. Debounce waits until the presses stop for a while, then fires once. Throttle fires at most once per interval while the presses keep coming." />
+
+## Callbacks
+
+A **callback** is a function you pass to some other code so that it can call you back later. You've used them already with array methods (station B4), which call back straight away. The same idea handles things that finish **later**: a timer running out, a button being clicked, a file being read.
+
+```js
+button.addEventListener("click", () => console.log("clicked"));  // later, on each click
+setTimeout(() => console.log("time's up"), 1000);                  // later, once
+[1, 2, 3].forEach((n) => console.log(n));                           // now, three times
+```
+
+## setTimeout and setInterval
+
+- `setTimeout(fn, ms, ...args)` calls `fn` once, at least `ms` milliseconds from now.
+- `setInterval(fn, ms, ...args)` calls `fn` again and again, every `ms` milliseconds.
+
+Both return an id. Pass it to `clearTimeout` or `clearInterval` to cancel.
+
+<Js title="Timers">
+
+```js
+console.log("start");
+
+const id = setTimeout(() => console.log("this never runs"), 50);
+clearTimeout(id);
+
+setTimeout((name) => console.log(`hello ${name}, 30 ms later`), 30, "Maya");
+
+let ticks = 0;
+const interval = setInterval(() => {
+  ticks++;
+  console.log("tick", ticks);
+  if (ticks === 3) {
+    clearInterval(interval);
+    console.log("stopped the interval");
+  }
+}, 20);
+
+console.log("end of script (the timers haven't fired yet)");
+```
+
+</Js>
+
+Always keep the id of an interval and clear it when you're done; a forgotten interval runs forever and keeps everything it uses in memory.
+
+A chain of `setTimeout`s is often better than `setInterval` for repeating work: each run schedules the next one only when it has finished, so slow runs can never pile up.
+
+```js
+function poll() {
+  checkForMessages();
+  setTimeout(poll, 5000);   // the next check starts 5 s after this one ends
+}
+poll();
+```
+
+## Callback hell
+
+When each step needs the result of the one before, callbacks nest inside callbacks. Here's a three-step process written with callbacks: find a user, then their orders, then the first order's delivery status.
+
+<Js title="The pyramid">
+
+```js
+// pretend these talk to a slow server
+function getUser(id, cb) { setTimeout(() => cb(null, { id, name: "Maya" }), 20); }
+function getOrders(user, cb) { setTimeout(() => cb(null, [{ id: "A-17" }, { id: "A-18" }]), 20); }
+function getDelivery(order, cb) {
+  setTimeout(() => (order.id === "A-17" ? cb(null, "out for delivery") : cb(new Error("unknown order"))), 20);
+}
+
+getUser(7, (err, user) => {
+  if (err) return console.log("failed:", err.message);
+  getOrders(user, (err, orders) => {
+    if (err) return console.log("failed:", err.message);
+    getDelivery(orders[0], (err, status) => {
+      if (err) return console.log("failed:", err.message);
+      console.log(`${user.name}'s order ${orders[0].id} is ${status}`);
+    });
+  });
+});
+```
+
+</Js>
+
+The code drifts right with every step, and every level repeats its own error check. Forget one, and errors silently disappear. Add loops or conditions and it gets much worse. This shape is so common it has a name: **callback hell**. Promises (next station) and `async`/`await` (the one after) were invented to flatten it.
+
+### Error-first callbacks
+
+The functions above follow Node.js's old convention: the callback's **first** argument is an error (or `null` if all went well), and the result comes after. You'll see it in older Node code such as `fs.readFile(path, (err, data) => ...)`. Node's `util.promisify` turns such functions into promise-returning ones.
+
+## Debounce
+
+Some events fire very fast: typing, scrolling, resizing. Running expensive work, like a search request, on every single one wastes effort. **Debounce** waits until the events stop for a moment and then runs once:
+
+```js
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);                     // cancel the previous wait
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+```
+
+Each call cancels the pending timer and starts a new one, so `fn` only runs when `ms` milliseconds pass with no new calls. (It's a closure, station B2: `timer` lives between calls.)
+
+## Throttle
+
+**Throttle** is different: while events keep coming, it lets one through every `ms` milliseconds. It suits things that should update steadily while something is happening, such as a scroll position indicator:
+
+```js
+function throttle(fn, ms) {
+  let last = 0;
+  return (...args) => {
+    const now = Date.now();
+    if (now - last >= ms) {
+      last = now;
+      fn(...args);
+    }
+  };
+}
+```
+
+Try both. Type in the box quickly and watch the counts:
+
+<Dom title="Debounce versus throttle" height="200">
+
+```html
+<input id="box" placeholder="Type quickly here" style="width: 90%; padding: 8px">
+<p>Key presses: <b id="raw">0</b></p>
+<p>Debounced (400 ms): <b id="deb">0</b> <span id="debText"></span></p>
+<p>Throttled (400 ms): <b id="thr">0</b></p>
+```
+
+```js
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+}
+function throttle(fn, ms) {
+  let last = 0;
+  return (...args) => { const now = Date.now(); if (now - last >= ms) { last = now; fn(...args); } };
+}
+const count = (id) => { const el = document.querySelector(id); el.textContent = +el.textContent + 1; };
+
+const onDebounced = debounce((text) => {
+  count("#deb");
+  document.querySelector("#debText").textContent = `(searched for "${text}")`;
+}, 400);
+const onThrottled = throttle(() => count("#thr"), 400);
+
+document.querySelector("#box").addEventListener("input", (e) => {
+  count("#raw");
+  onDebounced(e.target.value);
+  onThrottled();
+});
+```
+
+</Dom>
+
+| Use | Pick |
+|---|---|
+| search as you type, autosave, resize then re-layout | debounce |
+| scroll position, mouse move, game input, progress updates | throttle |
+
+<Callout kind="tip" title="Libraries">
+Real projects often use <code>debounce</code> and <code>throttle</code> from Lodash, which add options such as firing at the start as well as the end. Writing your own first is the best way to understand what those options mean.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `delay(ms, value, callback)` that calls `callback(value)` after `ms` milliseconds, and use it to log `ready`, then `steady` 20 ms later, then `go` 20 ms after that, by nesting callbacks.">
+
+```js
+function delay(ms, value, callback) {
+  callback(value);
+}
+delay(20, "go", console.log);
+delay(20, "steady", console.log);
+delay(20, "ready", console.log);
+```
+
+```js
+function delay(ms, value, callback) {
+  setTimeout(() => callback(value), ms);
+}
+console.log("ready");
+delay(20, "steady", (v) => {
+  console.log(v);
+  delay(20, "go", (w) => console.log(w));
+});
+```
+
+```js
+await new Promise((r) => setTimeout(r, 80));
+return __logs;
+```
+
+</JsCh>
+
+<JsCh ask="Write `debounce(fn, ms)`. The check calls the debounced function 5 times quickly with the numbers 1 to 5; only the last call (5) should reach `fn`, once.">
+
+```js
+function debounce(fn, ms) {
+  return fn;
+}
+```
+
+```js
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+```
+
+```js
+const got = [];
+const d = debounce((x) => got.push(x), 30);
+for (let i = 1; i <= 5; i++) d(i);
+await new Promise((r) => setTimeout(r, 80));
+d(6);
+await new Promise((r) => setTimeout(r, 80));
+return got;
+```
+
+</JsCh>
+
+<JsCh ask="Write `countdown(from, onTick, onDone)` with `setInterval` (10 ms apart) that calls `onTick(n)` for n = from, from - 1, ... 1, then clears the interval and calls `onDone()`. It must not tick after finishing.">
+
+```js
+function countdown(from, onTick, onDone) {
+  setInterval(() => onTick(from--), 10);
+}
+```
+
+```js
+function countdown(from, onTick, onDone) {
+  let n = from;
+  const id = setInterval(() => {
+    onTick(n);
+    n--;
+    if (n < 1) {
+      clearInterval(id);
+      onDone();
+    }
+  }, 10);
+}
+```
+
+```js
+const seen = [];
+await new Promise((r) => countdown(4, (n) => seen.push(n), () => { seen.push("done"); r(); }));
+await new Promise((r) => setTimeout(r, 50));
+return seen;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is a callback?", ["A function that calls itself", "A function you pass to other code so it can call it later", "A kind of timer", "An error handler only"], 1, "You hand it over; someone else calls it."],
+  ["How do you stop a `setInterval`?", ["return false", "clearInterval with the id it returned", "break", "It stops by itself after 10 runs"], 1, "Keep the id and pass it to clearInterval."],
+  ["What's the main problem with callback hell?", ["It's slow", "Nested code that's hard to read, with error handling repeated at every level", "Callbacks can't take arguments", "It only works in Node"], 1, "Promises and async/await were made to fix this."],
+  ["In an error-first callback, where is the error?", ["The last argument", "The first argument", "In this", "It throws instead"], 1, "Node's convention: callback(err, result)."],
+  ["Search-as-you-type should send a request...", ["on every key press", "after the user pauses typing (debounce)", "every 10 ms (throttle)", "only on page load"], 1, "Debounce waits for the pause."],
+]} />
+
+## Exercises
+
+### 1. Typing indicator
+In a page lab, show "Ayesha is typing..." while the user types in a box and hide it 1 second after they stop. Which of debounce and throttle do you need, and where?
+
+### 2. Callback to the rescue
+Write `loadImages(urls, done)` that pretends to load each URL with a random `setTimeout`, loads them all at the same time, and calls `done(results)` once all have finished, with the results in the original order. (This is what `Promise.all` will do for you in station G5.)
+
+### 3. Stopwatch
+Build a stopwatch page with Start, Stop and Reset buttons and a display updated by `setInterval` every 10 ms. Make sure pressing Start twice doesn't create two intervals. Then compare its accuracy with working out the time from `Date.now()` at each tick.

@@ -1,0 +1,327 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "fetch and HTTP"
+track: c
+module: c6
+meta: "about 55 minutes · HTTP in a nutshell · methods and status codes · fetch · checking res.ok · JSON APIs · headers · POST requests · CORS explained · loading and error states · caching · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Almost every app talks to a server: loading products, saving a post, checking the weather. In the browser that conversation happens over HTTP, and fetch is how JavaScript starts it. Learn just enough HTTP to be dangerous, how to fetch and send JSON properly, why fetch doesn't throw on a 404, what CORS errors really mean, and how to show loading and error states people can trust."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c6-http" wide caption="An HTTP request has a method, a path, headers and sometimes a body. The response has a status code, headers and a body. fetch sends the request and gives you a promise of the response." />
+
+## HTTP in a nutshell
+
+A browser asks a server for something with a **request** and gets a **response** back. A request has:
+
+- a **method**: `GET` to read, `POST` to create, `PUT` or `PATCH` to change, `DELETE` to remove
+- a **URL**: `https://api.example.com/books?author=Tagore`
+- **headers**: extra information such as `Content-Type: application/json` or `Authorization`
+- sometimes a **body**: the data being sent, usually JSON
+
+The response has a **status code**, headers and a body. The status codes come in families:
+
+| Code | Means | Examples |
+|---|---|---|
+| 2xx | it worked | 200 OK, 201 Created, 204 No Content |
+| 3xx | look elsewhere | 301 Moved, 304 Not Modified (use your cached copy) |
+| 4xx | **your** request was wrong | 400 Bad Request, 401 not signed in, 403 not allowed, 404 Not Found, 429 too many requests |
+| 5xx | the **server** had a problem | 500 Internal Server Error, 503 Service Unavailable |
+
+You can see every request a page makes in DevTools, in the **Network** tab: method, status, headers, body and timing. Keep it open whenever you work with APIs.
+
+## Your first fetch
+
+`fetch(url)` returns a promise of a `Response`. The body arrives separately, so reading it is a second `await`: `res.json()` for JSON, `res.text()` for text, `res.blob()` for files.
+
+This lab talks to JSONPlaceholder, a free fake API for practice. It needs an internet connection:
+
+<Js title="GET some JSON" nocheck>
+
+```js
+const res = await fetch("https://jsonplaceholder.typicode.com/users/1");
+console.log(res.status, res.ok, res.headers.get("content-type"));
+
+const user = await res.json();
+console.log(user.name, "lives in", user.address.city);
+
+const posts = await (await fetch("https://jsonplaceholder.typicode.com/posts?userId=1&_limit=3")).json();
+console.log(posts.map((p) => p.title));
+```
+
+</Js>
+
+## fetch doesn't throw on errors
+
+This surprises everyone once: a `404` or `500` is still a **successful** fetch. The server answered; the answer is just "no". `fetch` only rejects when there's no answer at all: the network is down, the address doesn't exist, the request was blocked or aborted. So always check `res.ok` (true for status 200 to 299):
+
+<Js title="Checking the status" nocheck>
+
+```js
+async function getJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} for ${url}`);
+  }
+  return res.json();
+}
+
+try {
+  console.log((await getJson("https://jsonplaceholder.typicode.com/todos/1")).title);
+  await getJson("https://jsonplaceholder.typicode.com/todos/999999");
+} catch (err) {
+  console.log("failed:", err.message);
+}
+
+try {
+  await fetch("https://this-host-does-not-exist.invalid/");
+} catch (err) {
+  console.log("network error:", err.name, err.message);
+}
+```
+
+</Js>
+
+A small helper like `getJson` is worth writing in every project: one place that checks the status, parses JSON and turns failures into clear errors.
+
+## Sending data
+
+To send data, pass a second argument with the method, headers and body. The body must be a string (or form data, or a file), so turn objects into JSON with `JSON.stringify`, and say so in the `Content-Type` header:
+
+<Js title="POST a new post" nocheck>
+
+```js
+const res = await fetch("https://jsonplaceholder.typicode.com/posts", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ title: "Learning fetch", body: "It's not so hard", userId: 1 }),
+});
+console.log(res.status, res.statusText);
+console.log(await res.json());   // the fake API pretends to save it and echoes it back with an id
+```
+
+</Js>
+
+Other things you'll use:
+
+```js
+// query strings: let URLSearchParams do the encoding
+const url = new URL("https://api.example.com/search");
+url.searchParams.set("q", "rabindranath tagore");
+url.searchParams.set("page", 2);
+fetch(url);                       // ...?q=rabindranath+tagore&page=2
+
+// a form, including files
+fetch("/upload", { method: "POST", body: new FormData(formElement) });
+
+// sign-in tokens
+fetch("/api/me", { headers: { Authorization: `Bearer ${token}` } });
+
+// cookies to another origin
+fetch("https://api.example.com/me", { credentials: "include" });
+
+// give up after 5 seconds
+fetch(url, { signal: AbortSignal.timeout(5000) });
+```
+
+## CORS, explained
+
+Pages are protected by the **same-origin policy**: JavaScript on `https://mysite.com` can't read responses from `https://other.com` unless `other.com` says that's fine. It says so with response headers such as `Access-Control-Allow-Origin: https://mysite.com` (or `*` for anyone). For some requests (a `PUT`, or JSON with custom headers) the browser first sends an `OPTIONS` **preflight** request to ask permission.
+
+The key facts about the dreaded "blocked by CORS policy" error:
+
+- It's the **browser** protecting users, not your code being wrong. The request often reached the server; your page just isn't allowed to read the answer.
+- It can only be fixed **on the server** (by sending the right headers), or by calling the API from your own server instead of from the page.
+- Turning off CORS in your browser "fixes" it only for you; your users will still see the error.
+
+That's why the labs here use APIs that allow every origin, such as JSONPlaceholder.
+
+## Loading, error and empty states
+
+A good interface shows what's happening at every moment. A request has more states than people expect: idle, loading, loaded with results, loaded with **no** results, and failed (with a way to try again).
+
+<Dom title="Load users with every state handled" height="260">
+
+```html
+<button id="load">Load users</button>
+<label><input type="checkbox" id="break"> Make the request fail</label>
+<p id="status"></p>
+<ul id="list"></ul>
+```
+
+```js
+const statusEl = document.querySelector("#status");
+const list = document.querySelector("#list");
+
+async function loadUsers() {
+  const broken = document.querySelector("#break").checked;
+  const url = broken ? "https://jsonplaceholder.typicode.com/nope" : "https://jsonplaceholder.typicode.com/users";
+  statusEl.textContent = "Loading…";
+  list.replaceChildren();
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`The server said ${res.status}`);
+    const users = await res.json();
+    if (users.length === 0) {
+      statusEl.textContent = "No users yet.";
+      return;
+    }
+    for (const u of users) {
+      const li = document.createElement("li");
+      li.textContent = `${u.name} (${u.email})`;   // textContent: safe for any text
+      list.append(li);
+    }
+    statusEl.textContent = `${users.length} users loaded.`;
+  } catch (err) {
+    statusEl.textContent = `Couldn't load users: ${err.message}. Try again.`;
+  }
+}
+document.querySelector("#load").addEventListener("click", loadUsers);
+```
+
+</Dom>
+
+Two more habits make apps feel solid: disable the button while a request is running (so a double click doesn't send twice), and cancel stale requests (station G5) when a newer one replaces them.
+
+<Callout kind="note" title="Caching">
+Browsers cache responses according to headers like <code>Cache-Control</code> and <code>ETag</code>, which the server sets. You can ask for different behaviour per request with <code>fetch(url, &#123; cache: "no-store" &#125;)</code>. Inside your app, keeping the last good result in a variable or a Map (and showing it while you fetch a fresh one) makes pages feel instant.
+</Callout>
+
+## Challenges
+
+These use a pretend `fetch` (called `api`) that works without the internet, so the checks are always the same.
+
+<JsCh ask="Write `getJson(url)` that uses `api(url)`, throws an `Error` with the message `HTTP 404` (or whatever the status is) when the response isn't ok, and otherwise returns the parsed JSON." parts="setup start sol check">
+
+```js
+const DB = { "/books/1": { title: "Gitanjali" }, "/books/2": { title: "Gora" } };
+async function api(url) {
+  await new Promise((r) => setTimeout(r, 5));
+  if (url === "/boom") return new Response("oops", { status: 500 });
+  return url in DB
+    ? new Response(JSON.stringify(DB[url]), { status: 200, headers: { "Content-Type": "application/json" } })
+    : new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+}
+```
+
+```js
+async function getJson(url) {
+  const res = await api(url);
+  return res.json();
+}
+```
+
+```js
+async function getJson(url) {
+  const res = await api(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+```
+
+```js
+const out = [];
+for (const u of ["/books/1", "/books/9", "/boom"]) {
+  try { out.push(await getJson(u)); } catch (e) { out.push(e.message); }
+}
+return out;
+```
+
+</JsCh>
+
+<JsCh ask="Write `search(term)` that builds the URL `/search` with a `q` parameter (use `URL` with the base `https://shop.example` and `searchParams`, so spaces and symbols are encoded) and returns `api(url).then((r) => r.text())`." parts="setup start sol check">
+
+```js
+async function api(url) {
+  return new Response(`you asked for ${url}`);
+}
+```
+
+```js
+function search(term) {
+  return api("https://shop.example/search?q=" + term).then((r) => r.text());
+}
+```
+
+```js
+function search(term) {
+  const url = new URL("/search", "https://shop.example");
+  url.searchParams.set("q", term);
+  return api(url.toString()).then((r) => r.text());
+}
+```
+
+```js
+return [await search("green tea"), await search("rice & dal"), await search("৳100")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `createBook(book)` that sends a POST to `/books` with `api(url, options)`: a JSON body and the header `Content-Type: application/json`. Return the created book from the JSON response, or throw `Error(“Invalid book”)` if the status is 400." parts="setup start sol check">
+
+```js
+async function api(url, options = {}) {
+  if (url !== "/books" || options.method !== "POST") return new Response("", { status: 405 });
+  if (options.headers?.["Content-Type"] !== "application/json") return new Response("", { status: 415 });
+  const book = JSON.parse(options.body);
+  if (!book.title) return new Response(JSON.stringify({ error: "title required" }), { status: 400 });
+  return new Response(JSON.stringify({ id: 101, ...book }), { status: 201 });
+}
+```
+
+```js
+async function createBook(book) {
+  const res = await api("/books", { body: book });
+  return res.json();
+}
+```
+
+```js
+async function createBook(book) {
+  const res = await api("/books", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(book),
+  });
+  if (res.status === 400) throw new Error("Invalid book");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+```
+
+```js
+const made = await createBook({ title: "Gora", author: "Tagore" });
+let bad;
+try { await createBook({ author: "nobody" }); } catch (e) { bad = e.message; }
+return [made, bad];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`fetch(url)` gets a 404 response. What does the promise do?", ["Rejects", "Fulfils with a Response whose ok is false", "Never settles", "Throws a SyntaxError"], 1, "Only network failures reject. Check res.ok."],
+  ["Which method usually creates something new on the server?", ["GET", "POST", "DELETE", "HEAD"], 1, "GET reads; POST creates; PUT/PATCH change; DELETE removes."],
+  ["Why does sending JSON need `JSON.stringify` and a Content-Type header?", ["fetch only sends strings, and the server needs to know the format", "For speed", "Because of CORS", "It doesn't"], 0, "The body is text; the header tells the server how to read it."],
+  ["A request is blocked by CORS. Where is the fix?", ["In your fetch options", "On the server, by sending the right Access-Control headers", "In the HTML", "In your browser settings"], 1, "CORS is the server's permission for other sites to read its responses."],
+  ["What does a 5xx status mean?", ["Your request was wrong", "The server had a problem", "Success", "Redirect"], 1, "4xx is the client's fault, 5xx the server's."],
+]} />
+
+## Exercises
+
+### 1. API explorer
+In a page lab, make a small explorer for JSONPlaceholder: a select box for `users`, `posts` or `todos`, a number box for an id, and a Fetch button that shows the status, how long it took and the pretty-printed JSON. Handle a missing id nicely.
+
+### 2. A tiny API client
+Write `createClient(baseUrl, { token })` that returns an object with `get(path)`, `post(path, data)`, `put(path, data)` and `del(path)`. Every call adds the base URL and the token, sends and receives JSON, times out after 10 seconds and throws an error that includes the status and the server's message.
+
+### 3. Explain the Network tab
+Open the Network tab on any big website, reload it, and pick five requests. For each, write down the method, status, content type, size and time, and what you think it's for. Find one that was served from the cache.

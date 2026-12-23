@@ -1,0 +1,269 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Web Workers"
+track: c
+module: c8
+meta: "about 45 minutes · why heavy work freezes the page · dedicated workers · postMessage and structured cloning · transferring buffers · module workers · wrapping a worker in a promise · worker pools · SharedArrayBuffer and Atomics in brief · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The event loop can only keep a page smooth if every piece of work is short. Some work isn't: resizing a photo, parsing a huge file, running a simulation. Web Workers run JavaScript on a separate thread, so heavy work happens alongside the page instead of blocking it. Learn how to start a worker, talk to it with messages, and build a small pool of them."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c8-worker" wide caption="A worker is a second JavaScript thread with its own event loop. It can't touch the page; the page and the worker cooperate only by sending each other messages, which carry copies of data." />
+
+## Why workers
+
+Station G1 showed that a long loop freezes the page: nothing can draw or respond until it ends. Splitting work into small chunks helps, but some work can't be split easily, and chunking still shares one thread. A **worker** gives you a real second thread. While it crunches numbers, the page keeps scrolling and reacting to clicks.
+
+The price: a worker has **no DOM**, no `window` and no `document`. It has timers, `fetch`, `IndexedDB`, `WebSocket`, `crypto` and most of the language's built-ins, but anything that changes the page must be sent back to the main thread as a message.
+
+In fact, every console lab on this site runs inside a Web Worker. That's why an endless loop in a lab doesn't freeze this page.
+
+## Starting a worker
+
+A worker runs its own script file:
+
+```js
+// main.js
+const worker = new Worker(new URL("./primes.js", import.meta.url), { type: "module" });
+worker.postMessage({ upTo: 5_000_000 });              // send a job
+worker.onmessage = (e) => console.log("primes found:", e.data);
+worker.onerror = (e) => console.error("worker failed:", e.message);
+
+// primes.js
+self.onmessage = (e) => {
+  const { upTo } = e.data;
+  let count = 0;
+  for (let n = 2; n <= upTo; n++) if (isPrime(n)) count++;
+  self.postMessage(count);                             // send the answer back
+};
+```
+
+`{ type: "module" }` lets the worker use `import`. Bundlers such as Vite (station P3) understand the `new URL(..., import.meta.url)` pattern and bundle the worker file for you.
+
+For a quick experiment, a worker can also be made from a string of code with a Blob URL. The labs below do that, since they have no separate files:
+
+<Js title="A worker that counts primes">
+
+```js
+const code = `
+  function isPrime(n) {
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) return false;
+    return n > 1;
+  }
+  self.onmessage = (e) => {
+    const t = performance.now();
+    let count = 0;
+    for (let n = 2; n <= e.data; n++) if (isPrime(n)) count++;
+    self.postMessage({ count, ms: Math.round(performance.now() - t) });
+  };
+`;
+const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+const worker = new Worker(url);
+
+const result = await new Promise((resolve, reject) => {
+  worker.onmessage = (e) => resolve(e.data);
+  worker.onerror = (e) => reject(e);
+  worker.postMessage(300_000);
+  console.log("job sent; this thread is free while the worker works");
+});
+console.log(`${result.count} primes below 300,000, found in ${result.ms} ms`);
+worker.terminate();
+```
+
+</Js>
+
+`worker.terminate()` stops a worker immediately. A worker can also stop itself with `self.close()`.
+
+## Messages are copies
+
+`postMessage(data)` doesn't share `data` with the other thread: it makes a copy using the **structured clone** algorithm (the same one as `structuredClone`, station B15). Objects, arrays, Maps, Sets, Dates, typed arrays and Blobs all survive the trip; functions, DOM nodes and class methods don't.
+
+Copying a big buffer twice (in and out) can take longer than the work itself. For binary data you can **transfer** instead of copy: ownership of the `ArrayBuffer` moves to the other thread, instantly, and the sender's copy becomes empty:
+
+<Js title="Copy or transfer">
+
+```js
+const echo = new Worker(URL.createObjectURL(new Blob(
+  ["self.onmessage = (e) => self.postMessage(e.data.byteLength ?? e.data.buffer.byteLength);"],
+  { type: "text/javascript" },
+)));
+const ask = (msg, transfer) => new Promise((r) => { echo.onmessage = (e) => r(e.data); echo.postMessage(msg, transfer); });
+
+const big = new Uint8Array(10_000_000);           // 10 MB
+console.log("copied, worker saw", await ask(big), "bytes; we still have", big.byteLength);
+
+const buf = new ArrayBuffer(10_000_000);
+console.log("transferred, worker saw", await ask(buf, [buf]), "bytes; we now have", buf.byteLength);
+echo.terminate();
+```
+
+</Js>
+
+After the transfer, `buf.byteLength` is 0: the memory belongs to the worker now.
+
+## A worker behind a promise
+
+Message handlers are clumsy to use directly. Wrap a worker in a function that returns a promise, giving each job an id so answers can't get mixed up:
+
+```js
+function createWorkerApi(worker) {
+  let nextId = 0;
+  const pending = new Map();
+  worker.onmessage = (e) => {
+    const { id, result, error } = e.data;
+    const job = pending.get(id);
+    pending.delete(id);
+    error ? job.reject(new Error(error)) : job.resolve(result);
+  };
+  return (input) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, input });
+  });
+}
+// const resize = createWorkerApi(new Worker(...));
+// const small = await resize(photo);
+```
+
+The Comlink library does this generally: it lets you call a worker's functions as if they were local async functions.
+
+## A pool of workers
+
+Starting a worker takes some milliseconds, and most computers have several CPU cores (`navigator.hardwareConcurrency` tells you how many). For many jobs, keep a small **pool** of workers alive and hand each free one the next job: the same pattern as the concurrency limit in station G5, with threads instead of requests.
+
+<Js title="Splitting work across workers">
+
+```js
+const code = `self.onmessage = (e) => {
+  const [from, to] = e.data;
+  let sum = 0;
+  for (let n = from; n < to; n++) sum += Math.sqrt(n);
+  self.postMessage(sum);
+};`;
+const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+const N = 20_000_000;
+const parts = Math.min(4, navigator.hardwareConcurrency || 2);
+
+const t = performance.now();
+const sums = await Promise.all(
+  Array.from({ length: parts }, (_, i) => new Promise((resolve) => {
+    const w = new Worker(url);
+    w.onmessage = (e) => { resolve(e.data); w.terminate(); };
+    w.postMessage([Math.floor((i * N) / parts), Math.floor(((i + 1) * N) / parts)]);
+  })),
+);
+console.log(`${parts} workers: total ${sums.reduce((a, b) => a + b).toFixed(0)} in ${Math.round(performance.now() - t)} ms`);
+```
+
+</Js>
+
+## Sharing memory: SharedArrayBuffer and Atomics
+
+For the rare cases where copying is too slow even with transfers, a `SharedArrayBuffer` is memory that several threads see at the same time, and `Atomics` gives safe operations on it (add, compare-and-swap, wait and notify). This brings real multi-threading problems such as race conditions, and browsers only allow it on pages served with special isolation headers (COOP and COEP). Games, audio and WebAssembly ports of C++ programs use it; most apps never need it.
+
+<Callout kind="note" title="Other kinds of workers">
+<b>Shared workers</b> are shared by several tabs of the same site. <b>Service workers</b> sit between your page and the network, enabling offline apps and push notifications (station S6). <b>Worklets</b> run tiny bits of code inside the browser's audio and paint pipelines. In Node.js, the <code>worker_threads</code> module gives the same idea.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `runInWorker(code, input)` that makes a worker from the string `code` (using a Blob URL), posts it `input`, and returns a promise of the first message the worker sends back. Terminate the worker once the answer arrives.">
+
+```js
+function runInWorker(code, input) {
+  return Promise.resolve(input);
+}
+```
+
+```js
+function runInWorker(code, input) {
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  const worker = new Worker(url);
+  return new Promise((resolve, reject) => {
+    worker.onmessage = (e) => { resolve(e.data); worker.terminate(); };
+    worker.onerror = (e) => { reject(e); worker.terminate(); };
+    worker.postMessage(input);
+  });
+}
+```
+
+```js
+const double = "self.onmessage = (e) => self.postMessage(e.data * 2);";
+const words = "self.onmessage = (e) => self.postMessage(e.data.split(' ').length);";
+return [await runInWorker(double, 21), await runInWorker(words, "one two three")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `split(n, parts)` that divides the range from 0 up to `n` into `parts` pieces as `[from, to]` pairs that cover every number exactly once, with sizes differing by at most one. (This is how you share work between workers.)">
+
+```js
+function split(n, parts) {
+  const size = n / parts;
+  return Array.from({ length: parts }, (_, i) => [i * size, (i + 1) * size]);
+}
+```
+
+```js
+function split(n, parts) {
+  return Array.from({ length: parts }, (_, i) => [Math.floor((i * n) / parts), Math.floor(((i + 1) * n) / parts)]);
+}
+```
+
+```js
+return [split(10, 3), split(12, 4), split(5, 5)];
+```
+
+</JsCh>
+
+<JsCh ask="Workers receive copies. Write `cloneable(value)` that returns `true` if `value` could be sent with postMessage and `false` otherwise, by trying `structuredClone` and catching the error.">
+
+```js
+function cloneable(value) {
+  return typeof value !== "function";
+}
+```
+
+```js
+function cloneable(value) {
+  try {
+    structuredClone(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+```
+
+```js
+return [cloneable({ a: [1, 2] }), cloneable(new Map([[1, 2]])), cloneable({ f() {} }), cloneable(new Date()), cloneable(Symbol("x")), cloneable([() => 1])];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What can't a worker do?", ["Use fetch", "Use setTimeout", "Change the DOM directly", "Do maths"], 2, "Workers have no document; they send results back to the main thread."],
+  ["What does `postMessage(obj)` send?", ["A reference to obj", "A structured clone (copy) of obj", "obj as JSON text", "Nothing until obj changes"], 1, "Threads don't share ordinary objects."],
+  ["What happens to an ArrayBuffer after you transfer it to a worker?", ["It's copied", "It becomes empty on the sending side", "It's shared by both", "It's deleted everywhere"], 1, "Ownership moves; byteLength becomes 0 for the sender."],
+  ["Why keep a pool of workers instead of starting one per job?", ["Workers can only run once", "Starting a worker costs time, and the CPU only has so many cores", "Pools are required", "To share the DOM"], 1, "Reuse a few workers and feed them jobs."],
+  ["Why don't infinite loops in this site's console labs freeze the page?", ["They're stopped by the browser", "The labs run in Web Workers", "JavaScript can't loop forever", "The labs use async code"], 1, "The page terminates the worker after a few seconds."],
+]} />
+
+## Exercises
+
+### 1. Blur without freezing
+In a page lab, draw an image on a canvas, then blur it with a simple box blur written by you, first on the main thread and then in a worker (send the `ImageData`'s buffer as a transfer). Add a spinning CSS animation and compare how smooth it stays.
+
+### 2. Promise API for a worker
+Build `createWorkerApi` from this page into a working example with a worker that can do three different jobs (`"sum"`, `"sort"`, `"stats"`) chosen by a `type` field. Send ten jobs at once and check every answer reaches the right caller.
+
+### 3. Measure the speed-up
+Using the pool lab, time the sum with 1, 2, 4 and 8 workers. Plot the times. Why doesn't 8 workers give an 8 times speed-up? What does `navigator.hardwareConcurrency` say on your computer?

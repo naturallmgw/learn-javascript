@@ -1,0 +1,310 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Promises"
+track: c
+module: c3
+meta: "about 50 minutes · what a promise is · pending, fulfilled and rejected · then, catch and finally · chaining · returning promises · error handling in chains · wrapping callbacks · Promise.withResolvers · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A promise is an object that stands for a result you don't have yet. Instead of passing callbacks in, you get a promise back and attach what should happen next. Promises can be chained into flat sequences, pass errors along to one handler, and are the foundation of async and await. Learn how they work, inside and out."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c3-states" wide caption="Every promise starts pending. It settles exactly once: fulfilled with a value or rejected with a reason. After that it never changes, and any handler attached later still gets the result." />
+
+## A promise is a placeholder
+
+Think of an order number at a food stall. You don't have your food yet, but you have something that stands for it, and you'll be told when it's ready or if there's a problem. A promise is that order number.
+
+Functions that do slow work return a promise straight away. `fetch(url)` returns a promise of a response; `file.text()` returns a promise of the file's text. You say what to do with the result using `.then`:
+
+<Js title="then">
+
+```js
+function wait(ms, value) {
+  return new Promise((resolve) => setTimeout(() => resolve(value), ms));
+}
+
+const p = wait(30, "tea is ready");
+console.log("got a promise:", p);
+p.then((value) => console.log("then:", value));
+console.log("this logs before the tea");
+```
+
+</Js>
+
+## Making a promise
+
+`new Promise(executor)` creates one. The **executor** function runs straight away and receives two functions:
+
+- `resolve(value)` fulfils the promise with a value.
+- `reject(error)` rejects it with a reason, which should be an `Error`.
+
+Only the first call to either one counts; the promise is settled from then on.
+
+<Js title="new Promise">
+
+```js
+function rollDice() {
+  return new Promise((resolve, reject) => {
+    setTimeout(() => {
+      const n = Math.floor(Math.random() * 6) + 1;
+      if (n === 1) reject(new Error("rolled a 1, you lose"));
+      else resolve(n);
+    }, 20);
+  });
+}
+
+rollDice()
+  .then((n) => console.log("rolled", n))
+  .catch((err) => console.log("oops:", err.message))
+  .finally(() => console.log("the dice has stopped"));
+```
+
+</Js>
+
+Run it a few times to see both endings. If the executor itself throws, the promise is rejected with that error.
+
+## then, catch and finally
+
+- `p.then(onFulfilled, onRejected)` runs `onFulfilled(value)` if `p` fulfils (the second argument is rarely used).
+- `p.catch(onRejected)` runs `onRejected(error)` if `p` rejects.
+- `p.finally(fn)` runs `fn()` either way, with no argument. Good for hiding a loading spinner.
+
+Each of these **returns a new promise**. That's what makes chaining work.
+
+## Chaining
+
+Whatever a `.then` callback returns becomes the value of the next promise in the chain. If it returns a **promise**, the chain waits for that promise. So a sequence of async steps becomes a flat list instead of a pyramid:
+
+<Js title="The pyramid, flattened">
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const getUser = (id) => wait(20, { id, name: "Maya" });
+const getOrders = (user) => wait(20, [{ id: "A-17" }, { id: "A-18" }]);
+const getDelivery = (order) =>
+  order.id === "A-17" ? wait(20, "out for delivery") : Promise.reject(new Error("unknown order"));
+
+let name;
+getUser(7)
+  .then((user) => {
+    name = user.name;
+    return getOrders(user);          // return the promise: the chain waits for it
+  })
+  .then((orders) => getDelivery(orders[0]))
+  .then((status) => console.log(`${name}'s order is ${status}`))
+  .catch((err) => console.log("failed:", err.message));   // one handler for every step
+```
+
+</Js>
+
+Compare this with the callback version in station G2: same steps, no nesting, and **one** `catch` handles an error from any step. When a promise in the chain rejects, every `.then` after it is skipped until a `.catch` is reached.
+
+<Js title="How errors travel">
+
+```js
+Promise.resolve(1)
+  .then((n) => n + 1)
+  .then((n) => { throw new Error(`stopped at ${n}`); })
+  .then(() => console.log("skipped"))
+  .then(() => console.log("also skipped"))
+  .catch((err) => {
+    console.log("caught:", err.message);
+    return "recovered";                    // the chain carries on after a catch
+  })
+  .then((v) => console.log("after catch:", v));
+```
+
+</Js>
+
+A `.catch` that returns a value **recovers**: the chain continues as fulfilled. If you want the error to keep travelling, throw it again inside the `catch`.
+
+## The two classic mistakes
+
+```js
+// 1. Forgetting to return: the chain doesn't wait, and errors escape
+getUser(7).then((user) => {
+  getOrders(user);              // no return!
+}).then((orders) => {
+  // orders is undefined here
+});
+
+// 2. Nesting thens like callbacks: back to the pyramid
+getUser(7).then((user) => {
+  getOrders(user).then((orders) => {   // works, but why bother with promises?
+    // ...
+  });
+});
+```
+
+The rule: **always return from a `.then` callback** (an arrow function with no braces returns for you), and keep the chain flat.
+
+## Ready-made promises and wrapping callbacks
+
+- `Promise.resolve(value)` gives a promise already fulfilled with `value`.
+- `Promise.reject(error)` gives one already rejected.
+
+To turn a callback-style function into one that returns a promise, wrap it once:
+
+<Js title="Promisify">
+
+```js
+// an old error-first callback API
+function readSetting(key, cb) {
+  setTimeout(() => (key === "theme" ? cb(null, "dark") : cb(new Error(`no setting ${key}`))), 10);
+}
+
+function readSettingAsync(key) {
+  return new Promise((resolve, reject) => {
+    readSetting(key, (err, value) => (err ? reject(err) : resolve(value)));
+  });
+}
+
+readSettingAsync("theme").then((v) => console.log("theme:", v));
+readSettingAsync("font").catch((e) => console.log("error:", e.message));
+
+// Promise.withResolvers (2024) hands you the promise and its two functions separately
+const { promise, resolve } = Promise.withResolvers();
+setTimeout(() => resolve("resolved from outside"), 10);
+promise.then(console.log);
+```
+
+</Js>
+
+`Promise.withResolvers()` is handy when the code that settles a promise lives somewhere else, such as an event handler.
+
+<Callout kind="warn" title="Unhandled rejections">
+A rejected promise with no <code>catch</code> anywhere is reported as "Uncaught (in promise)", in the console of the browser and of the labs here. In Node.js, an unhandled rejection stops the whole program. Always end a chain with a <code>catch</code>, or <code>await</code> it inside a <code>try</code>.
+</Callout>
+
+<Callout kind="deep" title="Handlers run as microtasks">
+Even when a promise is already fulfilled, <code>.then</code> callbacks never run immediately. They're queued as microtasks and run after the current code finishes (station G1). That makes promises predictable: a handler always runs later, never sometimes-now-sometimes-later.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `wait(ms)` that returns a promise which fulfils with nothing after `ms` milliseconds, then `timeout(promise, ms)` that rejects with `new Error(“Timed out”)` if `promise` hasn't settled within `ms`, and otherwise settles the same way as `promise`.">
+
+```js
+function wait(ms) {
+  return new Promise((r) => r());
+}
+function timeout(promise, ms) {
+  return promise;
+}
+```
+
+```js
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function timeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error("Timed out")), ms);
+    promise.then(
+      (v) => { clearTimeout(id); resolve(v); },
+      (e) => { clearTimeout(id); reject(e); },
+    );
+  });
+}
+```
+
+```js
+const fast = timeout(wait(10).then(() => "fast"), 100);
+const slow = timeout(wait(100).then(() => "slow"), 20);
+const bad = timeout(Promise.reject(new Error("broken")), 50);
+const r = await Promise.allSettled([fast, slow, bad]);
+return r.map((x) => x.value ?? x.reason.message);
+```
+
+</JsCh>
+
+<JsCh ask="This chain should log the user's name and then the number of orders, but a missing `return` breaks it. Fix it so the check gets Maya and then 2.">
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+let result = [];
+const job = wait(10, { name: "Maya" })
+  .then((user) => {
+    result.push(user.name);
+    wait(10, ["A-17", "A-18"]);
+  })
+  .then((orders) => result.push(orders?.length));
+```
+
+```js
+const wait = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+let result = [];
+const job = wait(10, { name: "Maya" })
+  .then((user) => {
+    result.push(user.name);
+    return wait(10, ["A-17", "A-18"]);
+  })
+  .then((orders) => result.push(orders.length));
+```
+
+```js
+await job;
+return result;
+```
+
+</JsCh>
+
+<JsCh ask="Write `retry(task, times)` that calls `task()` (which returns a promise) and, if it rejects, tries again, up to `times` attempts in total. It returns a promise of the first success, or rejects with the last error. Use promise chaining, no async/await yet.">
+
+```js
+function retry(task, times) {
+  return task();
+}
+```
+
+```js
+function retry(task, times) {
+  return task().catch((err) => (times > 1 ? retry(task, times - 1) : Promise.reject(err)));
+}
+```
+
+```js
+let n = 0;
+const flaky = () => (++n < 3 ? Promise.reject(new Error("fail " + n)) : Promise.resolve("ok on try " + n));
+const a = await retry(flaky, 5);
+let b;
+try { await retry(() => Promise.reject(new Error("never")), 2); } catch (e) { b = e.message; }
+return [a, b];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["How many times can a promise settle?", ["Once", "Twice: once fulfilled, once rejected", "As many times as resolve is called", "Never"], 0, "After the first resolve or reject, the promise never changes."],
+  ["What does `.then` return?", ["The value", "undefined", "A new promise", "The same promise"], 2, "That's what allows chaining."],
+  ["In a chain, a step throws an error. What happens to the `.then` steps after it?", ["They run with undefined", "They're skipped until a .catch", "The chain restarts", "They run in reverse"], 1, "The rejection travels down the chain to the nearest catch."],
+  ["Why must you return the promise inside a `.then` callback?", ["For speed", "So the chain waits for it and its errors reach the catch", "Because then requires a return", "It makes the promise sync"], 1, "Without return, the next step runs immediately with undefined."],
+  ["When does a `.then` handler on an already-fulfilled promise run?", ["Immediately, inside the .then call", "As a microtask, after the current code finishes", "After the next timer", "Never"], 1, "Promise handlers are always queued as microtasks."],
+]} />
+
+## Exercises
+
+### 1. Promisify a timer API
+Write `animateTo(element, x, ms)` that moves a box in a page lab to position `x` over `ms` milliseconds and returns a promise that fulfils when the movement ends. Chain three moves so the box goes right, down and back.
+
+### 2. Sequence
+Given an array of functions that each return a promise, write `inSequence(tasks)` that runs them one after another (not at the same time) and fulfils with an array of their results, using `reduce` and `.then`.
+
+### 3. Explain the output
+Predict the order of the logs, then run it:
+
+```js
+console.log("a");
+Promise.resolve().then(() => console.log("b")).then(() => console.log("c"));
+new Promise((r) => { console.log("d"); r(); }).then(() => console.log("e"));
+setTimeout(() => console.log("f"));
+console.log("g");
+```

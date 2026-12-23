@@ -1,0 +1,286 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Async iteration and streams"
+track: c
+module: c7
+meta: "about 45 minutes · for await...of · async generators · Symbol.asyncIterator · ReadableStream · reading a response bit by bit · TextDecoderStream · transform streams · backpressure · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Some data doesn't arrive all at once: a big download, a log that keeps growing, an AI reply typed out word by word, pages of results from an API. Async iteration lets you loop over values that arrive over time, and streams let you handle huge data in small chunks with a steady amount of memory. Learn both, and how they fit together."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c7-stream" wide caption="A stream hands over data in chunks as it arrives. A for await loop takes each chunk in turn, so you can show progress or process the data long before the last byte has come in." />
+
+## for await...of
+
+Station B11 showed `for...of` looping over an iterator whose `next()` returns `{ value, done }`. An **async iterator** is the same, except `next()` returns a **promise** of `{ value, done }`. `for await...of` waits for each one:
+
+<Js title="Looping over values that arrive later">
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function* ticker(n) {
+  for (let i = 1; i <= n; i++) {
+    await sleep(20);
+    yield `tick ${i} at ${Math.round(performance.now())} ms`;
+  }
+}
+
+for await (const t of ticker(4)) {
+  console.log(t);
+}
+console.log("done");
+```
+
+</Js>
+
+`for await` only works inside an `async` function (or at the top level of a module, as in these labs). It also accepts an ordinary array of promises, awaiting each in turn.
+
+## Async generators
+
+An `async function*` combines both ideas: it can `await` inside and `yield` values out. It's the neatest way to wrap a **paginated API**, where each request gives you one page and a link to the next:
+
+<Js title="All pages, one loop">
+
+```js
+// a fake API with 3 pages
+const DATA = Array.from({ length: 23 }, (_, i) => `item ${i + 1}`);
+async function getPage(page) {
+  await new Promise((r) => setTimeout(r, 15));
+  const size = 10;
+  const items = DATA.slice((page - 1) * size, page * size);
+  return { items, next: page * size < DATA.length ? page + 1 : null };
+}
+
+async function* allItems() {
+  let page = 1;
+  while (page) {
+    const res = await getPage(page);
+    console.log(`(fetched page ${page})`);
+    yield* res.items;           // hand out the items one at a time
+    page = res.next;
+  }
+}
+
+let count = 0;
+for await (const item of allItems()) {
+  count++;
+  if (item === "item 12") {
+    console.log("found it, stopping early");
+    break;                       // page 3 is never fetched
+  }
+}
+console.log("looked at", count, "items");
+```
+
+</Js>
+
+The code that loops doesn't know or care about pages. And because generators are lazy, stopping early means the later pages are never requested.
+
+An object becomes async-iterable by having a `[Symbol.asyncIterator]` method, just like `Symbol.iterator` for normal iteration.
+
+## Streams
+
+The **Streams API** is the browser's (and Node's) standard way to move data in chunks:
+
+- a `ReadableStream` produces chunks (a download, a file)
+- a `WritableStream` consumes chunks (writing to a file, a network socket)
+- a `TransformStream` sits between and changes chunks on the way (decompress, decode text, parse lines)
+
+You connect them with `pipeThrough` and `pipeTo`, and you can read a readable stream with `for await`.
+
+`fetch` gives you the response body as a `ReadableStream` in `res.body`. Reading it yourself lets you show real download progress:
+
+```js
+const res = await fetch(url);
+const total = Number(res.headers.get("Content-Length")) || 0;
+let received = 0;
+const chunks = [];
+for await (const chunk of res.body) {      // each chunk is a Uint8Array of bytes
+  chunks.push(chunk);
+  received += chunk.length;
+  progress.value = total ? received / total : 0;
+}
+const blob = new Blob(chunks);
+```
+
+Here's a stream built by hand, so you can see the parts working without a network:
+
+<Js title="Make, transform and read a stream">
+
+```js
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// a readable stream of text that arrives in pieces
+const text = "The quick brown fox\njumps over\nthe lazy dog\n";
+const source = new ReadableStream({
+  async start(controller) {
+    for (let i = 0; i < text.length; i += 7) {
+      await sleep(5);
+      controller.enqueue(text.slice(i, i + 7));    // chunks don't line up with lines
+    }
+    controller.close();
+  },
+});
+
+// a transform that turns arbitrary chunks into whole lines
+function splitLines() {
+  let buffer = "";
+  return new TransformStream({
+    transform(chunk, controller) {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();                          // keep the unfinished part
+      for (const line of lines) controller.enqueue(line);
+    },
+    flush(controller) {
+      if (buffer) controller.enqueue(buffer);
+    },
+  });
+}
+
+let n = 0;
+for await (const line of source.pipeThrough(splitLines())) {
+  console.log(++n, JSON.stringify(line));
+}
+```
+
+</Js>
+
+<Callout kind="warn" title="Older Safari">
+Looping over a <code>ReadableStream</code> with <code>for await</code> arrived last in Safari. If a stream lab fails there, the long-hand way works everywhere: <code>const reader = stream.getReader()</code>, then <code>await reader.read()</code> in a loop until it returns <code>done: true</code>.
+</Callout>
+
+Chunks rarely line up with the units you care about (lines, words, records), so splitting and buffering, as `splitLines` does, is the most common transform you'll write. For bytes to text, the browser provides one: `res.body.pipeThrough(new TextDecoderStream())`.
+
+## Backpressure
+
+What if the source is faster than the consumer, say a fast download being written to a slow disk? A naive program would pile up chunks in memory until it runs out. Streams handle this automatically with **backpressure**: when the consumer falls behind, the stream tells the producer to pause, and resumes it when there's room. Each stream has a small internal queue (its "high water mark") that decides when to push back.
+
+You get this for free whenever you use `pipeTo`, `pipeThrough` or `for await`. It's why streams can process a file far bigger than your computer's memory.
+
+<Callout kind="tip" title="Streaming AI replies">
+Chat apps that show an answer appearing word by word use exactly this: the server sends the reply as a stream of small pieces (often as server-sent events), and the page reads <code>res.body</code> with a <code>TextDecoderStream</code>, splits it into events and appends each piece to the page as it arrives.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write an async generator `countdown(from, ms)` that yields `from`, `from - 1`, ... down to 1, waiting `ms` milliseconds before each value. The check collects them with `for await`.">
+
+```js
+function* countdown(from, ms) {
+  for (let i = from; i >= 1; i--) yield i;
+}
+```
+
+```js
+async function* countdown(from, ms) {
+  for (let i = from; i >= 1; i--) {
+    await new Promise((r) => setTimeout(r, ms));
+    yield i;
+  }
+}
+```
+
+```js
+const got = [];
+const t = performance.now();
+for await (const n of countdown(3, 15)) got.push(n);
+return [got, performance.now() - t >= 40];
+```
+
+</JsCh>
+
+<JsCh ask="Write `collect(stream)` that reads every chunk from a ReadableStream of strings with `for await` and returns them joined into one string, and `countBytes(stream)` that adds up the `length` of every chunk.">
+
+```js
+async function collect(stream) {
+  return "";
+}
+async function countBytes(stream) {
+  return 0;
+}
+```
+
+```js
+async function collect(stream) {
+  let out = "";
+  for await (const chunk of stream) out += chunk;
+  return out;
+}
+async function countBytes(stream) {
+  let n = 0;
+  for await (const chunk of stream) n += chunk.length;
+  return n;
+}
+```
+
+```js
+const make = (parts) => new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p); c.close(); } });
+return [await collect(make(["Hel", "lo, ", "world"])), await countBytes(make([new Uint8Array(5), new Uint8Array(12)]))];
+```
+
+</JsCh>
+
+<JsCh ask="Write `upperCase()` returning a TransformStream that turns every string chunk into upper case, and `take(n)` that passes on only the first `n` chunks (then stops passing chunks).">
+
+```js
+function upperCase() {
+  return new TransformStream();
+}
+function take(n) {
+  return new TransformStream();
+}
+```
+
+```js
+function upperCase() {
+  return new TransformStream({
+    transform(chunk, controller) { controller.enqueue(chunk.toUpperCase()); },
+  });
+}
+function take(n) {
+  let seen = 0;
+  return new TransformStream({
+    transform(chunk, controller) {
+      if (seen++ < n) controller.enqueue(chunk);
+    },
+  });
+}
+```
+
+```js
+const src = new ReadableStream({ start(c) { for (const w of ["one", "two", "three", "four"]) c.enqueue(w); c.close(); } });
+const out = [];
+for await (const w of src.pipeThrough(upperCase()).pipeThrough(take(3))) out.push(w);
+return out;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does an async iterator's `next()` return?", ["`{ value, done }`", "a promise of `{ value, done }`", "a stream", "an array"], 1, "for await waits for each promise."],
+  ["Where can you use `for await...of`?", ["Anywhere", "Inside async functions and at the top level of modules", "Only in Node.js", "Only with arrays"], 1, "Like await, it needs an async context."],
+  ["Why is an async generator a good fit for a paginated API?", ["It's faster", "Callers loop over items without knowing about pages, and later pages are only fetched if needed", "APIs require it", "It caches results"], 1, "Lazy pulling means breaking early saves requests."],
+  ["What is backpressure?", ["An error in a stream", "A fast producer being slowed down when the consumer can't keep up", "Compressing data", "Reading a stream twice"], 1, "It keeps memory use steady."],
+  ["`res.body` from fetch is...", ["a string", "a ReadableStream of bytes", "a promise of JSON", "a Blob"], 1, "Read it with for await, or pipe it through a TextDecoderStream."],
+]} />
+
+## Exercises
+
+### 1. Download progress
+In a page lab, fetch a large public file (for example a few MB image from Wikimedia Commons), read `res.body` chunk by chunk, and update a `<progress>` element and a "1.2 of 4.8 MB" label as it arrives. What happens to the progress when the server doesn't send `Content-Length`?
+
+### 2. CSV parser
+Write a TransformStream pipeline that takes chunks of CSV text, splits it into lines (even when chunks break in the middle of a line), and turns each line into an object using the header row. Feed it a CSV in random-sized chunks and check the result.
+
+### 3. Merging streams of events
+Write `merge(...asyncIterables)` as an async generator that yields values from several async iterables as soon as each arrives, whatever the order. Test it with three `ticker`s at different speeds. (Hint: keep one pending `next()` promise per source and race them.)

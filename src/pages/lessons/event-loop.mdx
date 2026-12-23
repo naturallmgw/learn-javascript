@@ -1,0 +1,262 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "The event loop"
+track: c
+module: c1
+meta: "about 45 minutes · one thread · the call stack · the task queue · the microtask queue · why setTimeout(0) is not immediate · rendering between tasks · blocking the page · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript runs your code on a single thread: it can only do one thing at a time. Yet pages fetch data, run timers and respond to clicks all at once. The trick is the event loop, the cycle that gives this course its name. Learn how it decides what runs next, and you'll be able to predict the order of any async code."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="c1-eventloop" wide caption="Code runs on the call stack. Callbacks that are ready to run wait in a queue: promise callbacks in the microtask queue, timers and events in the task queue. Each time the stack empties, the loop drains the microtasks, lets the page draw, and then takes the next task." />
+
+## One thing at a time
+
+The JavaScript engine has one **call stack**. When you call a function, it's pushed on the stack; when it returns, it's popped off. Only the function on top is running. There is no second thread quietly running another part of your code at the same time.
+
+So how does a page wait for a server without freezing? It doesn't wait at all. The **host** (the browser or Node.js) does the slow work, like the network request or counting down a timer, outside the JavaScript thread. When the work is finished, the host puts a callback in a **queue**. The **event loop** takes callbacks from the queues and runs them, one at a time, whenever the stack is empty.
+
+## The order of things
+
+<Js title="Who runs first?">
+
+```js
+console.log("1: script starts");
+
+setTimeout(() => console.log("5: timeout (a task)"), 0);
+
+Promise.resolve().then(() => console.log("3: promise (a microtask)"));
+
+queueMicrotask(() => console.log("4: another microtask"));
+
+console.log("2: script ends");
+```
+
+</Js>
+
+Even with a delay of `0`, the timeout comes last. Step by step:
+
+1. The whole script runs first; it's the current task. It logs 1 and 2, and on the way it schedules a timer callback (a **task**) and two **microtasks**.
+2. The script finishes and the stack is empty.
+3. The loop runs **every** microtask in the queue: 3, then 4.
+4. Then the browser may draw the page.
+5. Then the loop takes the **next task**: the timer callback, 5.
+
+That's the rule to remember: **after each task, all microtasks run before anything else**. Promise callbacks (`.then`, code after `await`) are microtasks. Timers, clicks, network events and messages are tasks.
+
+## Microtasks can starve tasks
+
+Because the loop drains the whole microtask queue, a microtask that keeps adding microtasks can stop timers, clicks and drawing from ever happening:
+
+<Js title="Microtasks jump the queue">
+
+```js
+setTimeout(() => console.log("timer finally ran"), 0);
+
+let n = 0;
+function again() {
+  n++;
+  if (n < 5) queueMicrotask(again);   // each microtask schedules another
+  console.log("microtask", n);
+}
+queueMicrotask(again);
+```
+
+</Js>
+
+Here it stops after five. With no limit, the timer would never run and the page would hang, just like an endless loop.
+
+## setTimeout is a minimum, not a promise
+
+`setTimeout(fn, 100)` means "run `fn` **no sooner than** 100 ms from now". If the thread is busy when the time comes, the callback waits in the queue until the stack is empty:
+
+<Js title="A busy thread delays timers">
+
+```js
+const start = performance.now();
+setTimeout(() => {
+  console.log(`asked for 10 ms, waited ${Math.round(performance.now() - start)} ms`);
+}, 10);
+
+// keep the thread busy for about 200 ms
+const until = performance.now() + 200;
+while (performance.now() < until) {}
+console.log("busy loop done");
+```
+
+</Js>
+
+Browsers also clamp timers: nested timers run no more often than every 4 ms, and timers in background tabs may be slowed to once a second or less.
+
+## Blocking the page
+
+While your code runs, the browser can't do anything else on that thread: no drawing, no scrolling, no reacting to clicks. Try it. The counter below is driven by a timer. Press **Block for 2 seconds** and watch it freeze, then catch up:
+
+<Dom title="Freezing the page" height="160">
+
+```html
+<p>Counter: <b id="n">0</b></p>
+<button id="block">Block for 2 seconds</button>
+<button id="split">Do the same work in small pieces</button>
+<p id="msg"></p>
+```
+
+```js
+let n = 0;
+setInterval(() => { document.querySelector("#n").textContent = ++n; }, 50);
+
+const msg = document.querySelector("#msg");
+
+document.querySelector("#block").addEventListener("click", () => {
+  msg.textContent = "Blocking...";
+  const until = Date.now() + 2000;
+  while (Date.now() < until) {}           // nothing else can run during this
+  msg.textContent = "Done. The counter froze, and even this text didn't show.";
+});
+
+document.querySelector("#split").addEventListener("click", () => {
+  msg.textContent = "Working in pieces...";
+  const until = Date.now() + 2000;
+  function chunk() {
+    const stop = Date.now() + 10;          // at most 10 ms per piece
+    while (Date.now() < stop && Date.now() < until) {}
+    if (Date.now() < until) setTimeout(chunk, 0);   // give the loop a turn
+    else msg.textContent = "Done. The counter kept going.";
+  }
+  chunk();
+});
+```
+
+</Dom>
+
+The first button's message "Blocking..." never even appears: the page can't draw until the click handler returns. The second button does the same total work in 10 ms pieces, handing control back to the event loop between pieces, so the page stays alive. For truly heavy work, move it off the main thread entirely with a Web Worker (station G8).
+
+## Rendering
+
+In a browser, the loop gets a chance to update the screen between tasks, usually about 60 times a second. `requestAnimationFrame(cb)` asks for `cb` to run just before the next drawing, which is the right place for animation (station O6). Code that changes the page 100 times inside one task only shows the final result, because drawing can't happen in the middle.
+
+<Callout kind="deep" title="Node.js has a loop too">
+Node runs the same model, with a few extra queues: <code>process.nextTick</code> callbacks run even before promise microtasks, and Node's loop has phases for timers, I/O and <code>setImmediate</code>. The core rule is the same: finish the current job, drain the microtasks, then take the next task.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Without running it first, fill `order` with the numbers in the order this code would log them. (The check runs the code and compares.)">
+
+```js
+// setTimeout(() => console.log(1), 0);
+// Promise.resolve().then(() => console.log(2));
+// console.log(3);
+// setTimeout(() => console.log(4), 0);
+// Promise.resolve().then(() => console.log(5)).then(() => console.log(6));
+// console.log(7);
+const order = [];
+```
+
+```js
+const order = [3, 7, 2, 5, 6, 1, 4];
+```
+
+```js
+const seen = [];
+const log = (x) => seen.push(x);
+setTimeout(() => log(1), 0);
+Promise.resolve().then(() => log(2));
+log(3);
+setTimeout(() => log(4), 0);
+Promise.resolve().then(() => log(5)).then(() => log(6));
+log(7);
+await new Promise((r) => setTimeout(r, 20));
+return JSON.stringify(order) === JSON.stringify(seen) ? "order matches" : `you said ${JSON.stringify(order)}`;
+```
+
+</JsCh>
+
+<JsCh ask="Write `later(value)` that returns a promise for `value` which settles in a task (use `setTimeout` with 0), and `soon(value)` that settles in a microtask (use `Promise.resolve`). The check races them.">
+
+```js
+function later(value) {
+  return Promise.resolve(value);
+}
+function soon(value) {
+  return new Promise((r) => setTimeout(() => r(value), 0));
+}
+```
+
+```js
+function later(value) {
+  return new Promise((resolve) => setTimeout(() => resolve(value), 0));
+}
+function soon(value) {
+  return Promise.resolve(value);
+}
+```
+
+```js
+return await Promise.race([later("later"), soon("soon")]);
+```
+
+</JsCh>
+
+<JsCh ask="Write `sumInChunks(n, done)` that adds up the numbers from 1 to `n` in pieces of 1000 numbers, giving the event loop a turn (with `setTimeout(..., 0)`) between pieces, and finally calls `done(total)`. Count how many pieces you used in `pieces`.">
+
+```js
+let pieces = 0;
+function sumInChunks(n, done) {
+  let total = 0;
+  for (let i = 1; i <= n; i++) total += i;
+  pieces = 1;
+  done(total);
+}
+```
+
+```js
+let pieces = 0;
+function sumInChunks(n, done) {
+  let total = 0;
+  let i = 1;
+  function piece() {
+    pieces++;
+    const end = Math.min(i + 999, n);
+    for (; i <= end; i++) total += i;
+    if (i <= n) setTimeout(piece, 0);
+    else done(total);
+  }
+  piece();
+}
+```
+
+```js
+const total = await new Promise((r) => sumInChunks(5500, r));
+return [total, pieces];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["How many things can a single JavaScript thread run at the same moment?", ["One", "Two", "As many as there are callbacks", "One per function"], 0, "One call stack, one thing at a time. Concurrency comes from the event loop."],
+  ["Which runs first after the current script finishes?", ["A setTimeout(fn, 0) callback", "A promise .then callback", "A click handler", "They're random"], 1, "All microtasks (promise callbacks) run before the next task."],
+  ["What does `setTimeout(fn, 100)` guarantee?", ["fn runs exactly 100 ms later", "fn runs no sooner than 100 ms later", "fn runs within 100 ms", "fn runs before any promise"], 1, "A busy thread or a clamped background tab can make it later."],
+  ["Why does a long loop in a click handler freeze the page?", ["Loops are slow", "Nothing else, not even drawing, can run until the handler returns", "The browser crashes", "Clicks are tasks"], 1, "The page only updates between tasks."],
+  ["What happens if every microtask schedules another microtask forever?", ["Nothing", "Timers and drawing never get a turn: the page hangs", "The browser switches to tasks", "An error is thrown"], 1, "The microtask queue is drained completely before moving on."],
+]} />
+
+## Exercises
+
+### 1. Predict and explain
+Write five small snippets mixing `console.log`, `setTimeout`, `Promise.resolve().then` and `queueMicrotask`. For each, write the order you expect and why, then run it. Draw the stack and both queues for the trickiest one.
+
+### 2. Responsive search
+In a page lab, make a list of 20,000 words. When the user types in a box, filter the list in chunks of 500 per task and show results as they come, with a "Searching..." message. Compare how it feels with filtering everything in one go.
+
+### 3. Measure timer drift
+Use `setInterval` to tick every 100 ms for 3 seconds, recording `performance.now()` at each tick. How far does each tick drift from the ideal time? Then add a 50 ms busy loop to every fifth tick and measure again.
