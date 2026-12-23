@@ -1,0 +1,386 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Canvas and games"
+track: d
+module: d9
+meta: "about 60 minutes · the 2D canvas · drawing shapes, text and images · coordinates and transforms · a game loop with requestAnimationFrame · keyboard input · collisions · high-DPI screens · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The DOM is great for documents and forms, but for a game, a chart or a drawing app you want a blank surface and a brush. That's the canvas: a rectangle of pixels you paint with JavaScript, as many times a second as you like. In this station you'll draw shapes and text, build a game loop, read the keyboard, detect collisions and finish with a small paddle game."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d9-canvas" wide caption="Canvas coordinates start at the top-left corner: x grows to the right and y grows <b>downwards</b>. A game loop runs every frame: read input, update the world by the time that has passed, then clear and redraw everything." />
+
+## Getting a canvas and a context
+
+A `<canvas>` element is an empty bitmap. Its `width` and `height` **attributes** set how many pixels it holds. To draw, ask it for a **rendering context**: `"2d"` for flat drawing (the subject of this station) or `"webgl"`/`"webgpu"` for 3D.
+
+```html
+<canvas id="c" width="400" height="200"></canvas>
+```
+
+```js
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+```
+
+Everything you draw goes through `ctx`. Unlike the DOM, the canvas doesn't remember **what** you drew, only the pixels. There's no "circle element" to move later: to animate, you clear and draw everything again.
+
+## Shapes, paths, colours and text
+
+Rectangles have shortcuts. Every other shape is a **path**: start it, describe its lines and curves, then fill or stroke it.
+
+<Dom title="Drawing on a canvas" parts="html js" height="240" nocheck>
+
+```html
+<canvas id="c" width="440" height="210" style="border:1px solid #ccd; border-radius:8px; max-width:100%"></canvas>
+```
+
+```js
+const ctx = document.getElementById("c").getContext("2d");
+
+// rectangles
+ctx.fillStyle = "#cfe3ff";
+ctx.fillRect(10, 10, 140, 80);          // x, y, width, height
+ctx.strokeStyle = "#2f6fde";
+ctx.lineWidth = 3;
+ctx.strokeRect(10, 10, 140, 80);
+
+// a circle is an arc from 0 to 2π
+ctx.beginPath();
+ctx.arc(220, 50, 40, 0, Math.PI * 2);   // centre x, centre y, radius, start, end
+ctx.fillStyle = "tomato";
+ctx.fill();
+
+// a triangle from lines
+ctx.beginPath();
+ctx.moveTo(300, 90);
+ctx.lineTo(350, 10);
+ctx.lineTo(400, 90);
+ctx.closePath();
+ctx.fillStyle = "gold";
+ctx.fill();
+ctx.stroke();
+
+// a curve
+ctx.beginPath();
+ctx.moveTo(10, 170);
+ctx.quadraticCurveTo(110, 100, 210, 170);
+ctx.strokeStyle = "seagreen";
+ctx.stroke();
+
+// text
+ctx.font = "bold 22px system-ui";
+ctx.fillStyle = "#333";
+ctx.textAlign = "center";
+ctx.fillText("Hello, canvas", 330, 160);
+console.log("drawn. Pixel at (220, 50):", [...ctx.getImageData(220, 50, 1, 1).data]);
+```
+
+</Dom>
+
+The drawing **state** (fill colour, line width, font, transforms) stays set until you change it. `ctx.save()` pushes the current state onto a stack and `ctx.restore()` brings it back, so a helper function can change colours without disturbing anything else.
+
+Images are drawn with `ctx.drawImage(img, x, y)` (or with a width and height to scale), once the image has loaded. Sprite sheets use the nine-argument version to copy one frame out of a bigger picture.
+
+## Coordinates and transforms
+
+`translate(x, y)` moves the origin, `rotate(angle)` turns the coordinate system (in radians: a full turn is `2 * Math.PI`), and `scale(sx, sy)` stretches it. They make it easy to draw something rotated around its own centre: move the origin to the centre, rotate, then draw around (0, 0).
+
+<Dom title="Transforms: a spinning windmill" parts="html js" height="230" nocheck>
+
+```html
+<canvas id="c" width="300" height="200" style="border:1px solid #ccd; border-radius:8px"></canvas>
+```
+
+```js
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+function draw(time) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#8a6";
+  ctx.fillRect(145, 100, 10, 100);           // the pole
+
+  ctx.save();
+  ctx.translate(150, 100);                    // origin at the hub
+  ctx.rotate(time / 1000);                    // one radian per second
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 ? "#e85" : "#fc6";
+    ctx.fillRect(0, -8, 70, 16);              // a blade pointing right
+    ctx.rotate(Math.PI / 2);                  // turn a quarter for the next one
+  }
+  ctx.restore();                              // back to normal coordinates
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+```
+
+</Dom>
+
+## The game loop
+
+Every real-time game has the same heartbeat, run once per frame with `requestAnimationFrame` (station O6):
+
+1. **Work out how much time has passed** since the last frame (`dt`).
+2. **Update** the world: move things by their speed × `dt`, apply rules, check collisions.
+3. **Draw** the world from scratch.
+
+Moving by `speed * dt` (pixels per second times seconds) makes the game run at the same speed on a 60 Hz laptop and a 144 Hz monitor. Cap `dt` so a long pause (a hidden tab) doesn't make objects jump through walls.
+
+<Dom title="A bouncing ball" parts="html js" height="230" nocheck>
+
+```html
+<canvas id="c" width="420" height="200" style="border:1px solid #ccd; border-radius:8px; max-width:100%"></canvas>
+```
+
+```js
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const ball = { x: 60, y: 50, vx: 220, vy: 160, r: 14 }; // speeds in pixels per second
+const GRAVITY = 400;
+
+function update(dt) {
+  ball.vy += GRAVITY * dt;
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+  // bounce off the walls, losing a little energy on the floor
+  if (ball.x - ball.r < 0)             { ball.x = ball.r; ball.vx *= -1; }
+  if (ball.x + ball.r > canvas.width)  { ball.x = canvas.width - ball.r; ball.vx *= -1; }
+  if (ball.y + ball.r > canvas.height) { ball.y = canvas.height - ball.r; ball.vy *= -0.85; }
+  if (ball.y - ball.r < 0)             { ball.y = ball.r; ball.vy *= -1; }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.beginPath();
+  ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+  ctx.fillStyle = "#2f6fde";
+  ctx.fill();
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); // seconds, capped
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+canvas.addEventListener("click", () => { ball.vy = -350; console.log("boing!"); });
+```
+
+</Dom>
+
+Click the canvas to kick the ball upwards.
+
+## Keyboard input and collisions
+
+For games, don't move things inside `keydown` handlers: key repeat is slow and uneven. Instead keep a **set of keys currently held** and read it in `update`. Remember to `preventDefault` arrow keys so they don't scroll the page.
+
+The simplest collision test is between two **axis-aligned rectangles** (boxes that aren't rotated): they overlap unless one is completely to the left, right, above or below the other. For a ball and a box, find the point of the box nearest the ball's centre and check whether it's closer than the radius. Station K5 and the game capstone (Y2) go further.
+
+<Dom title="A small paddle game" parts="html js" height="300" nocheck>
+
+```html
+<canvas id="c" width="420" height="260" tabindex="0" style="border:1px solid #ccd; border-radius:8px; max-width:100%"></canvas>
+<p style="margin:4px 0">Click the game, then use ← and → (or A and D).</p>
+```
+
+```js
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const keys = new Set();
+canvas.addEventListener("keydown", (e) => { keys.add(e.key); if (e.key.startsWith("Arrow")) e.preventDefault(); });
+canvas.addEventListener("keyup", (e) => keys.delete(e.key));
+canvas.addEventListener("pointerdown", () => canvas.focus());
+
+const paddle = { x: 170, y: 240, w: 80, h: 10, speed: 360 };
+let ball, score, best = 0;
+function reset() { ball = { x: 210, y: 60, vx: 160, vy: 200, r: 8 }; score = 0; }
+reset();
+
+const hitsBox = (b, r) => {
+  const nx = Math.max(r.x, Math.min(b.x, r.x + r.w)); // nearest point of the box
+  const ny = Math.max(r.y, Math.min(b.y, r.y + r.h));
+  return (b.x - nx) ** 2 + (b.y - ny) ** 2 < b.r ** 2;
+};
+
+function update(dt) {
+  const dir = (keys.has("ArrowRight") || keys.has("d")) - (keys.has("ArrowLeft") || keys.has("a"));
+  paddle.x = Math.max(0, Math.min(canvas.width - paddle.w, paddle.x + dir * paddle.speed * dt));
+
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+  if (ball.x < ball.r || ball.x > canvas.width - ball.r) ball.vx *= -1;
+  if (ball.y < ball.r) ball.vy = Math.abs(ball.vy);
+  if (ball.vy > 0 && hitsBox(ball, paddle)) {
+    ball.vy = -Math.abs(ball.vy) * 1.05;                 // speed up a little
+    ball.vx += ((ball.x - (paddle.x + paddle.w / 2)) / paddle.w) * 200; // aim with the paddle
+    score++;
+  }
+  if (ball.y > canvas.height + 20) { best = Math.max(best, score); console.log("missed! score", score); reset(); }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#2f6fde";
+  ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fillStyle = "tomato"; ctx.fill();
+  ctx.fillStyle = "#555"; ctx.font = "16px system-ui";
+  ctx.fillText(`Score ${score}   Best ${best}`, 10, 22);
+}
+
+let last = performance.now();
+requestAnimationFrame(function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+});
+```
+
+</Dom>
+
+## Sharp drawings on high-DPI screens
+
+Phones and many laptops have screens with 2 or 3 physical pixels per CSS pixel (`window.devicePixelRatio`). A 400 × 200 canvas shown at 400 × 200 CSS pixels on such a screen gets stretched and looks blurry. The fix: give the canvas more real pixels, keep its CSS size, and scale the context so your drawing code still uses CSS pixels.
+
+```js
+function setupCanvas(canvas, cssWidth, cssHeight) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(cssWidth * dpr);
+  canvas.height = Math.round(cssHeight * dpr);
+  canvas.style.width = cssWidth + "px";
+  canvas.style.height = cssHeight + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr); // draw in CSS pixels from now on
+  return ctx;
+}
+```
+
+<Callout kind="note" title="Canvas and accessibility">
+A canvas is just pixels to a screen reader. Give it a text description (`role="img"` and `aria-label`, or fallback content between the tags) and, for games, keyboard controls. For charts, also offer the data as a table. Station O10 covers this.
+</Callout>
+
+<Callout kind="deep" title="When to use a library">
+For bigger 2D games, libraries such as Phaser or PixiJS handle sprites, sound, physics and input for you; for 3D, Three.js or Babylon.js sit on top of WebGL. Writing a small game with the raw canvas first makes those libraries much easier to understand.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `overlaps(a, b)` for two rectangles shaped ``{ x, y, w, h }`` (x and y are the top-left corner). Return `true` if they overlap by any area, and `false` if they only touch edges or are apart.">
+
+```js
+function overlaps(a, b) {
+  return a.x < b.x + b.w && a.y < b.y + b.h;
+}
+```
+
+```js
+function overlaps(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+```
+
+```js
+const r = (x, y, w, h) => ({ x, y, w, h });
+return [
+  overlaps(r(0, 0, 10, 10), r(5, 5, 10, 10)),
+  overlaps(r(0, 0, 10, 10), r(10, 0, 5, 5)),
+  overlaps(r(20, 20, 5, 5), r(0, 0, 10, 10)),
+  overlaps(r(0, 0, 100, 100), r(40, 40, 5, 5)),
+  overlaps(r(0, 50, 10, 10), r(0, 0, 10, 10)),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `step(ball, dt, width, height)` that returns a new ball ``{ x, y, vx, vy, r }`` moved by its velocity for `dt` seconds, bouncing off all four walls of a `width` × `height` box: when it would go past a wall, place it touching the wall and flip that velocity. Don't change the original object.">
+
+```js
+function step(ball, dt, width, height) {
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+  return ball;
+}
+```
+
+```js
+function step(ball, dt, width, height) {
+  let { x, y, vx, vy, r } = ball;
+  x += vx * dt;
+  y += vy * dt;
+  if (x - r < 0) { x = r; vx = -vx; }
+  if (x + r > width) { x = width - r; vx = -vx; }
+  if (y - r < 0) { y = r; vy = -vy; }
+  if (y + r > height) { y = height - r; vy = -vy; }
+  return { x, y, vx, vy, r };
+}
+```
+
+```js
+const b = { x: 95, y: 50, vx: 100, vy: -200, r: 5 };
+const a = step(b, 0.1, 100, 100);
+const c = step({ x: 50, y: 10, vx: 0, vy: -300, r: 5 }, 0.1, 100, 100);
+return [a, c, b.x];
+```
+
+</JsCh>
+
+<JsCh ask="Write `circleHitsRect(c, rect)` for a circle ``{ x, y, r }`` and a rectangle ``{ x, y, w, h }``: find the point of the rectangle nearest the circle’s centre and return `true` if it is strictly closer than the radius.">
+
+```js
+function circleHitsRect(c, rect) {
+  return c.x > rect.x && c.x < rect.x + rect.w && c.y > rect.y && c.y < rect.y + rect.h;
+}
+```
+
+```js
+function circleHitsRect(c, rect) {
+  const nx = Math.max(rect.x, Math.min(c.x, rect.x + rect.w));
+  const ny = Math.max(rect.y, Math.min(c.y, rect.y + rect.h));
+  return (c.x - nx) ** 2 + (c.y - ny) ** 2 < c.r ** 2;
+}
+```
+
+```js
+const box = { x: 10, y: 10, w: 20, h: 10 };
+return [
+  circleHitsRect({ x: 20, y: 15, r: 1 }, box),
+  circleHitsRect({ x: 20, y: 4, r: 7 }, box),
+  circleHitsRect({ x: 34, y: 24, r: 5 }, box),
+  circleHitsRect({ x: 33, y: 23, r: 5 }, box),
+  circleHitsRect({ x: 0, y: 0, r: 3 }, box),
+];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["On a canvas, which way does y grow?", ["Upwards", "Downwards", "Towards the viewer", "It depends on the context"], 1, "The origin is the top-left corner, with y going down the screen."],
+  ["You drew a circle and want to move it. What do you do?", ["Change the circle's x property", "Clear the canvas and draw everything again at the new position", "Call ctx.move", "Delete the circle element"], 1, "The canvas only keeps pixels, not shapes."],
+  ["Why multiply speeds by `dt` in a game loop?", ["To make the numbers bigger", "So the game runs at the same speed whatever the frame rate", "requestAnimationFrame requires it", "To save memory"], 1, "A faster screen gives more, shorter frames; dt evens it out."],
+  ["What do `ctx.save()` and `ctx.restore()` do?", ["Save the picture to a file", "Push and pop the drawing state, such as colours and transforms", "Undo the last shape", "Store the canvas in localStorage"], 1, "They let a helper change state without disturbing other drawing."],
+  ["Why can a canvas look blurry on a phone?", ["Phones don't support canvas", "Its pixel size doesn't match the screen's devicePixelRatio", "The colours are wrong", "requestAnimationFrame is slower"], 1, "Give it width × dpr real pixels and scale the context."],
+]} />
+
+## Exercises
+
+### 1. Drawing app
+Make a canvas you can draw on with the pointer: draw a line from the previous pointer position to the current one while the button is down. Add a colour picker, a line-width slider, a Clear button and a Save button that downloads the drawing with `canvas.toBlob`.
+
+### 2. Breakout
+Extend the paddle game into Breakout: a grid of bricks that disappear when hit, three lives, a score and a "You win" message. Use your `overlaps` and `circleHitsRect` functions, and make it sharp on high-DPI screens.
+
+### 3. A live chart
+Draw a line chart of the last 100 values of a random walk, adding a new value every frame and scrolling to the left. Draw axes and labels, and keep it sharp with `devicePixelRatio`.

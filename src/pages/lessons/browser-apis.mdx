@@ -1,0 +1,371 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Browser APIs"
+track: d
+module: d8
+meta: "about 55 minutes · URL and URLSearchParams · the History API · the Clipboard API · IntersectionObserver · ResizeObserver · MutationObserver · geolocation and permissions · the Page Visibility API · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Browsers give JavaScript far more than the DOM: tools for reading and building addresses, changing the URL without reloading, copying to the clipboard, noticing when something scrolls into view or changes size, and asking where the user is. This station is a guided tour of the ones you'll use most, ending with infinite scroll and a filter you can share as a link."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d8-observer" wide caption="Observers let the browser tell you when something happens instead of you checking over and over. IntersectionObserver reports elements entering and leaving the visible area; ResizeObserver reports size changes; MutationObserver reports changes to the DOM." />
+
+## URL and URLSearchParams
+
+Building addresses by gluing strings together goes wrong as soon as a value contains a space, `&` or `#`. The **`URL`** class parses an address into its parts and builds new ones correctly, and **`URLSearchParams`** handles the `?key=value&...` query string, including the encoding:
+
+<Js title="Taking a URL apart">
+
+```js
+const url = new URL("https://shop.example.com:8080/products/shoes?size=42&color=red&color=blue#reviews");
+console.log("origin:  ", url.origin);
+console.log("host:    ", url.host, "| hostname:", url.hostname, "| port:", url.port);
+console.log("pathname:", url.pathname);
+console.log("hash:    ", url.hash);
+
+const p = url.searchParams;
+console.log("size:", p.get("size"), typeof p.get("size"));
+console.log("all colours:", p.getAll("color"));
+console.log("has sale?", p.has("sale"), "| missing:", p.get("sale"));
+
+p.set("size", "43");
+p.append("q", "running & trail");   // spaces and & are encoded for you
+p.delete("color");
+console.log(url.href);
+
+// relative addresses resolve against a base
+console.log(new URL("../about?x=1", "https://site.example/blog/post/").href);
+```
+
+</Js>
+
+`URLSearchParams` also works on its own: `new URLSearchParams(location.search)` reads the current page's query string, and `new URLSearchParams({ q: "cats", page: 2 }).toString()` builds one. You can pass a `URLSearchParams` object straight to `fetch` as a form body. `URL.canParse(text)` tells you whether some text is a valid address without throwing.
+
+## The History API
+
+Single-page apps change what's on screen without loading a new page, but users still expect the address to change, the back button to work and links to be shareable. The **History API** makes that possible:
+
+- `history.pushState(state, "", url)` changes the address and adds a history entry, **without** loading anything.
+- `history.replaceState(state, "", url)` changes the address without adding an entry (good for updating filters as the user types).
+- The `popstate` event fires on `window` when the user goes back or forward. Read `event.state` (or `location`) and update the page to match.
+
+```js
+function showPage(name, push = true) {
+  render(name);                                   // update the DOM
+  if (push) history.pushState({ name }, "", `/${name}`);
+}
+window.addEventListener("popstate", (e) => showPage(e.state?.name ?? "home", false));
+```
+
+Frameworks' routers (station S5) are built on exactly this. The server must also be ready to serve your app at every address you push, because users will reload or share them.
+
+## The Clipboard API
+
+`navigator.clipboard.writeText(text)` copies text and returns a promise. It only works on secure (`https`) pages, usually only in response to a user action such as a click, and the browser may ask permission. Reading with `readText()` always asks.
+
+```js
+copyButton.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(codeBlock.textContent);
+    copyButton.textContent = "Copied!";
+  } catch {
+    copyButton.textContent = "Press Ctrl + C to copy";
+  }
+});
+```
+
+The copy buttons on this site's code blocks work like that. (They don't work inside the page labs, whose sandbox doesn't allow the clipboard.)
+
+## Observers
+
+Checking something over and over ("is it visible yet? is it visible yet?") wastes work and makes pages slow. **Observers** flip it around: you say what you're interested in, and the browser calls you when it changes.
+
+### IntersectionObserver
+
+`IntersectionObserver` tells you when elements enter or leave the visible area (or any scrolling box you choose as the `root`). It's how lazy-loaded images, "seen" tracking, animations on scroll and **infinite scroll** are built. The classic trick for infinite scroll: put an empty **sentinel** element after the list, and load more whenever it becomes visible.
+
+<Dom title="Infinite scroll" parts="html css js" height="260" nocheck>
+
+```html
+<div id="feed">
+  <ol id="items"></ol>
+  <p id="sentinel">Loading more…</p>
+</div>
+```
+
+```css
+#feed { height: 210px; overflow: auto; border: 1px solid #ccd; border-radius: 8px; padding: 0 12px; }
+#items li { padding: 10px 0; border-bottom: 1px solid #eee; }
+#sentinel { color: #888; text-align: center; }
+```
+
+```js
+const items = document.getElementById("items");
+const sentinel = document.getElementById("sentinel");
+let page = 0;
+
+async function loadMore() {
+  page++;
+  await new Promise((r) => setTimeout(r, 300));  // pretend to fetch
+  for (let i = 1; i <= 10; i++) {
+    const li = document.createElement("li");
+    li.textContent = `Post ${(page - 1) * 10 + i}`;
+    items.append(li);
+  }
+  console.log("loaded page", page);
+  if (page === 5) { observer.disconnect(); sentinel.textContent = "That's everything."; }
+}
+
+let loading = false;
+const observer = new IntersectionObserver(async ([entry]) => {
+  if (!entry.isIntersecting || loading) return;
+  loading = true;
+  await loadMore();
+  loading = false;
+}, { root: document.getElementById("feed"), rootMargin: "100px" }); // start a little early
+
+observer.observe(sentinel);
+```
+
+</Dom>
+
+`rootMargin: "100px"` grows the watched area, so loading starts just before the sentinel is actually on screen. `threshold` (0 to 1) says how much of the element must be visible.
+
+### ResizeObserver
+
+Media queries react to the **window's** size. `ResizeObserver` reacts to an **element's** size, so a component can adapt to the space it's given wherever it's placed:
+
+<Dom title="A card that adapts to its own width" parts="html css js" height="180" nocheck>
+
+```html
+<div id="card">Drag my bottom-right corner to resize me.</div>
+<p id="size"></p>
+```
+
+```css
+#card { resize: horizontal; overflow: auto; width: 320px; min-width: 120px; max-width: 100%; padding: 12px; border: 2px solid #88a; border-radius: 8px; }
+#card.narrow { background: #fff3d6; font-size: 13px; }
+```
+
+```js
+const card = document.getElementById("card");
+new ResizeObserver(([entry]) => {
+  const w = Math.round(entry.contentRect.width);
+  document.getElementById("size").textContent = `${w}px wide`;
+  card.classList.toggle("narrow", w < 220);
+}).observe(card);
+```
+
+</Dom>
+
+CSS container queries now cover many of the same cases in pure CSS; reach for `ResizeObserver` when JavaScript needs the size, such as for drawing a chart on a canvas.
+
+### MutationObserver
+
+`MutationObserver` reports changes to the DOM itself: children added or removed, attributes changed, text edited. It's useful when other code (a library, a browser extension, content loaded later) changes the page and you need to react. Its callback runs as a microtask, after the change, with a list of records:
+
+<Dom title="Watching the DOM change" height="160">
+
+```html
+<ul id="list"><li>First</li></ul>
+<button id="add">Add an item</button> <button id="mark">Toggle a class</button>
+```
+
+```js
+const list = document.getElementById("list");
+const watcher = new MutationObserver((records) => {
+  for (const r of records) {
+    if (r.type === "childList") console.log("added", r.addedNodes.length, "removed", r.removedNodes.length);
+    if (r.type === "attributes") console.log(`attribute ${r.attributeName} changed on`, r.target.nodeName);
+  }
+});
+watcher.observe(list, { childList: true, attributes: true, subtree: true });
+
+let n = 1;
+document.getElementById("add").onclick = () => list.append(Object.assign(document.createElement("li"), { textContent: `Item ${++n}` }));
+document.getElementById("mark").onclick = () => list.lastElementChild.classList.toggle("hot");
+```
+
+</Dom>
+
+Call `disconnect()` on any observer when you no longer need it, so it stops working and the elements can be freed.
+
+## Geolocation and permissions
+
+`navigator.geolocation.getCurrentPosition(success, error)` asks for the device's position. The browser always asks the user first, only on secure pages. Be ready for "no": many people refuse, and that's their right.
+
+```js
+navigator.geolocation.getCurrentPosition(
+  (pos) => showWeather(pos.coords.latitude, pos.coords.longitude),
+  (err) => showCityPicker(`Couldn't get your location (${err.message})`),
+  { enableHighAccuracy: false, timeout: 10_000, maximumAge: 600_000 },
+);
+```
+
+Ask only when the user does something that clearly needs it ("Use my location" button), never as soon as the page loads, and always have another way, such as typing a city. The **Permissions API** lets you check without asking: `(await navigator.permissions.query({ name: "geolocation" })).state` is `"granted"`, `"denied"` or `"prompt"`. The same pattern applies to notifications, the camera and the microphone.
+
+## The Page Visibility API
+
+`document.visibilityState` is `"visible"` or `"hidden"`, and the `visibilitychange` event fires when the user switches tabs, minimises the window or locks the phone. Pause videos, games and polling when hidden, and save unsaved work, because a hidden tab on a phone may be closed without warning:
+
+<Dom title="Noticing when the tab is hidden" height="110">
+
+```html
+<p>Switch to another tab and come back.</p>
+<p id="log"></p>
+```
+
+```js
+const started = Date.now();
+let hiddenAt = null;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    hiddenAt = Date.now();
+    console.log("hidden: pause the game, save the draft");
+  } else {
+    const away = Math.round((Date.now() - hiddenAt) / 1000);
+    document.getElementById("log").textContent = `Welcome back! You were away for ${away} s.`;
+    console.log("visible again");
+  }
+});
+console.log("state now:", document.visibilityState);
+```
+
+</Dom>
+
+<Callout kind="deep" title="Many more APIs">
+Browsers also offer Web Share (the phone's share sheet), Notifications and Push, Web Audio, WebRTC (video calls), WebGL and WebGPU (3D), Web Speech, Gamepad, WebUSB, Payment Request and more. MDN's Web APIs list is the place to explore them, with a compatibility table for each.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `filtersToUrl(base, filters)` that returns `base` with the filters as query parameters, skipping values that are empty strings, `null` or `undefined`, and adding an array as one parameter per item. Then write `urlToFilters(url)` that reads them back as an object, giving arrays for repeated keys.">
+
+```js
+function filtersToUrl(base, filters) {
+  return base + "?" + Object.entries(filters).map(([k, v]) => `${k}=${v}`).join("&");
+}
+function urlToFilters(url) {
+  return Object.fromEntries(new URL(url).searchParams);
+}
+```
+
+```js
+function filtersToUrl(base, filters) {
+  const url = new URL(base);
+  for (const [key, value] of Object.entries(filters)) {
+    for (const v of [value].flat()) {
+      if (v === "" || v == null) continue;
+      url.searchParams.append(key, v);
+    }
+  }
+  return url.href;
+}
+function urlToFilters(url) {
+  const out = {};
+  const params = new URL(url).searchParams;
+  for (const key of new Set(params.keys())) {
+    const all = params.getAll(key);
+    out[key] = all.length > 1 ? all : all[0];
+  }
+  return out;
+}
+```
+
+```js
+const u = filtersToUrl("https://shop.example/search", { q: "red shoes & socks", size: [41, 42], sale: "", brand: null, page: 2 });
+return [u, urlToFilters(u)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `withTracking(address, source)` that adds `utm_source` set to `source` to an address, keeps the existing query and the hash, replaces any existing `utm_source`, and leaves addresses on other sites than `example.com` (or its subdomains) unchanged.">
+
+```js
+function withTracking(address, source) {
+  return address + "?utm_source=" + source;
+}
+```
+
+```js
+function withTracking(address, source) {
+  const url = new URL(address);
+  const ours = url.hostname === "example.com" || url.hostname.endsWith(".example.com");
+  if (!ours) return address;
+  url.searchParams.set("utm_source", source);
+  return url.href;
+}
+```
+
+```js
+return [
+  withTracking("https://example.com/sale", "mail"),
+  withTracking("https://shop.example.com/a?b=1#top", "mail"),
+  withTracking("https://example.com/?utm_source=old&x=2", "news"),
+  withTracking("https://notexample.com/", "mail"),
+];
+```
+
+</JsCh>
+
+<DomCh ask="Use a MutationObserver so that `#count` always shows how many `li` elements `#list` has, however they get added or removed (the check adds and removes items itself).">
+
+```html
+<ul id="list"><li>A</li><li>B</li></ul>
+<p>Items: <span id="count"></span></p>
+```
+
+```js
+const list = document.getElementById("list");
+document.getElementById("count").textContent = list.children.length;
+```
+
+```js
+const list = document.getElementById("list");
+const count = document.getElementById("count");
+const update = () => (count.textContent = String(list.querySelectorAll("li").length));
+new MutationObserver(update).observe(list, { childList: true, subtree: true });
+update();
+```
+
+```js
+const list = document.getElementById("list");
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const seen = [];
+list.append(document.createElement("li"), document.createElement("li"));
+await tick(); seen.push(document.getElementById("count").textContent);
+list.firstElementChild.remove();
+await tick(); seen.push(document.getElementById("count").textContent);
+return seen;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why use `URLSearchParams` instead of joining strings with `&`?", ["It's shorter", "It encodes special characters such as spaces, & and # correctly", "Strings can't hold URLs", "fetch requires it"], 1, "Hand-built query strings break as soon as a value contains a special character."],
+  ["What does `history.pushState` do?", ["Loads a new page", "Changes the address and adds a history entry without loading", "Goes back one page", "Saves the page to storage"], 1, "You then update the page yourself and handle popstate for back and forward."],
+  ["How does infinite scroll usually know when to load more?", ["A scroll listener checking positions constantly", "An IntersectionObserver watching a sentinel after the list", "setInterval", "The load event"], 1, "The observer calls you only when the sentinel comes into view."],
+  ["When does a MutationObserver's callback run?", ["Before the DOM changes", "Synchronously, inside appendChild", "As a microtask after the changes, with a list of records", "Once a second"], 2, "Several changes in one task arrive together."],
+  ["When should a site ask for the user's location?", ["As soon as the page loads", "When the user does something that clearly needs it, with another option if they say no", "Never", "Only on mobile"], 1, "Unexpected permission prompts get refused and annoy people."],
+]} />
+
+## Exercises
+
+### 1. Shareable filters
+Build a product list with filters (search text, category, price range, sort). Keep the filters in the address with `replaceState` as they change, read them back on load, and make the back button undo a change of category with `pushState` and `popstate`.
+
+### 2. Lazy images
+Make a long page of images that use a tiny placeholder and keep their real address in `data-src`. Use an IntersectionObserver to swap in the real image shortly before each one scrolls into view, then stop observing it. Compare with the built-in `loading="lazy"` attribute.
+
+### 3. Reading progress
+Show a thin progress bar at the top of a long article that fills as the user reads, and mark each section heading in a side menu as active while it's on screen. Use IntersectionObserver for the headings; work out whether you need it for the bar.

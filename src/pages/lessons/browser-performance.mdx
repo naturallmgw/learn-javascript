@@ -1,0 +1,346 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Browser performance"
+track: d
+module: d11
+meta: "about 55 minutes · the rendering pipeline · layout thrashing · debouncing scroll and input · passive listeners · lazy loading · measuring with the Performance panel · Core Web Vitals · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A page that stutters while you scroll or freezes after a click feels broken, even if it works. This last station on the Orange line shows you what the browser does to draw each frame, the common mistakes that make it slow, and how to measure before you fix. You'll finish by finding and fixing a janky scroll handler."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d11-thrash" wide caption="Layout thrashing: reading a size straight after changing styles forces the browser to recalculate the layout immediately, once per loop step. Doing all the reads first and all the writes after lets it lay out the page once." />
+
+## The rendering pipeline
+
+To turn your HTML, CSS and JavaScript into pixels, the browser goes through a pipeline for each frame:
+
+1. **JavaScript** runs (event handlers, timers, animation frames).
+2. **Style**: work out which CSS rules apply to each element.
+3. **Layout**: work out every element's size and position. Changing one element's width can move hundreds of others.
+4. **Paint**: fill in the pixels of each layer: text, colours, borders, shadows.
+5. **Composite**: put the layers together on screen, often on the GPU.
+
+At 60 frames a second there are about **16 milliseconds** per frame for all of this. If your JavaScript takes 200 ms, the page can't draw or respond for 200 ms: clicks wait, animations jump, scrolling sticks. Not every change needs the whole pipeline. Changing `transform` or `opacity` can skip layout and paint and go straight to compositing, which is why they're the properties to animate (station O6). Changing `width`, `top` or `font-size` needs layout; changing `color` or `background` needs paint.
+
+## Long tasks block everything
+
+The main thread does one thing at a time (station G1). Any task over **50 ms** counts as a **long task**, and long tasks are the main cause of a page that feels slow to respond. Try it: start the long task, then immediately click the other button and watch when it reacts.
+
+<Dom title="A long task freezes the page" parts="html css js" height="170">
+
+```html
+<button id="block">Run a 1.5 s task</button>
+<button id="chunked">Run it in chunks</button>
+<button id="ping">Click me while it runs</button>
+<p id="spin">◐</p>
+```
+
+```css
+#spin { font-size: 28px; display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+```
+
+```js
+const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end) {} };
+
+document.getElementById("block").onclick = () => {
+  console.log("blocking…");
+  busy(1500);
+  console.log("done blocking");
+};
+
+document.getElementById("chunked").onclick = async () => {
+  console.log("chunking…");
+  for (let i = 0; i < 30; i++) {
+    busy(50);                                       // a small piece of work
+    await new Promise((r) => setTimeout(r, 0));    // let the browser draw and handle clicks
+  }
+  console.log("done chunking");
+};
+
+document.getElementById("ping").onclick = () => console.log("ping at", Math.round(performance.now()));
+```
+
+</Dom>
+
+During the blocking task the clicks pile up and arrive all at once afterwards (the CSS spinner may keep turning, because the browser can rotate it on the compositor without the main thread). In chunks, the same amount of work leaves room between pieces. Newer browsers also offer `scheduler.yield()` for this. For really heavy work, move it to a Web Worker (station G8).
+
+## Layout thrashing
+
+Reading a geometry property such as `offsetHeight`, `offsetWidth`, `getBoundingClientRect()` or `scrollTop` needs an up-to-date layout. Normally the browser waits and lays out once per frame. But if you **change** styles and then immediately **read** a size, it has to lay out right now. Do that in a loop and it lays out on every step: that's **layout thrashing** (or forced synchronous layout).
+
+<Dom title="Thrashing versus batching" parts="html css js" height="200">
+
+```html
+<button id="bad">Interleaved reads and writes</button>
+<button id="good">Read all, then write all</button>
+<div id="boxes"></div>
+```
+
+```css
+#boxes { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
+.box { height: 6px; background: #8ab; }
+```
+
+```js
+const boxes = document.getElementById("boxes");
+for (let i = 0; i < 400; i++) {
+  const b = document.createElement("div");
+  b.className = "box";
+  b.style.width = 10 + (i % 30) + "px";
+  boxes.append(b);
+}
+const all = [...boxes.children];
+
+function time(label, fn) {
+  const t = performance.now();
+  fn();
+  console.log(label, (performance.now() - t).toFixed(1), "ms");
+}
+
+document.getElementById("bad").onclick = () => time("interleaved:", () => {
+  for (const b of all) {
+    const w = b.offsetWidth;          // read: forces layout, because...
+    b.style.width = (w % 40) + 2 + "px"; // ...the previous step wrote
+  }
+});
+
+document.getElementById("good").onclick = () => time("batched:", () => {
+  const widths = all.map((b) => b.offsetWidth);                 // all reads: one layout
+  all.forEach((b, i) => (b.style.width = (widths[i] % 40) + 2 + "px")); // all writes
+});
+```
+
+</Dom>
+
+Click each a few times and compare. The batched version usually takes a fraction of the time. The fix is always the same: **read first, then write**. If reads and writes come from different parts of your code, schedule the writes with `requestAnimationFrame` so they all happen together before the next frame.
+
+## Scroll and input handlers
+
+`scroll`, `pointermove`, `resize` and `input` can fire dozens of times a second. A handler that does real work each time will jank the page. Three tools help:
+
+- **Debounce** (station G2): wait until the events stop for a moment, then run once. Right for search-as-you-type and saving drafts.
+- **Throttle**: run at most once every so often, however many events arrive. Right for things that should update during the movement, such as a progress bar.
+- **requestAnimationFrame throttling**: run at most once per frame, which is exactly as often as the screen can show a change.
+
+<Js title="Throttling versus debouncing">
+
+```js
+function throttle(fn, ms) {
+  let last = -Infinity;
+  return (...args) => {
+    const now = performance.now();
+    if (now - last >= ms) { last = now; fn(...args); }
+  };
+}
+function debounce(fn, ms) {
+  let id;
+  return (...args) => { clearTimeout(id); id = setTimeout(() => fn(...args), ms); };
+}
+
+const calls = { raw: 0, throttled: 0, debounced: 0 };
+const t = throttle(() => calls.throttled++, 100);
+const d = debounce(() => calls.debounced++, 100);
+
+// simulate 1 second of scroll events, one every 10 ms
+for (let i = 0; i < 100; i++) {
+  calls.raw++; t(); d();
+  await new Promise((r) => setTimeout(r, 10));
+}
+await new Promise((r) => setTimeout(r, 150));
+console.log(calls); // roughly 100 raw, about 10 throttled, 1 debounced
+```
+
+</Js>
+
+And the per-frame version, the usual answer for scroll effects:
+
+```js
+let ticking = false;
+window.addEventListener("scroll", () => {
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(() => {
+    updateProgressBar(window.scrollY);   // at most once per frame
+    ticking = false;
+  });
+}, { passive: true });
+```
+
+### Passive listeners
+
+When you listen for `touchstart`, `touchmove` or `wheel`, the browser doesn't know whether you'll call `preventDefault()` to stop scrolling, so it may wait for your handler before it scrolls. Marking the listener **`{ passive: true }`** promises you won't, so scrolling starts at once. Browsers already treat these listeners on `window` and `document` as passive by default; add the option everywhere else.
+
+Better still, avoid scroll handlers altogether when an observer does the job: IntersectionObserver (station O8) for "is this visible?", CSS `position: sticky` for sticky headers, and CSS scroll-driven animations for many scroll effects.
+
+## Loading less
+
+The fastest code is code that never loads. Before tuning loops, check what the page downloads:
+
+- **Lazy-load** images and iframes below the fold with `loading="lazy"`, and give every image `width` and `height` so the page doesn't jump when it arrives.
+- **Defer** scripts (station O1) and split big bundles so each page only loads what it needs; load rarely used features with `import()` when they're first used (station P1).
+- Send modern image formats (WebP, AVIF) at the size they're shown, and compress text with gzip or Brotli on the server.
+- Check the **Network** panel: how many requests, how many kilobytes, what blocks the first paint?
+
+## Measuring
+
+**Don't guess, measure.** Performance problems are rarely where you'd expect.
+
+- The **Performance** panel in the browser's developer tools records a timeline of everything the main thread did: scripts, style, layout, paint. Long tasks are marked with red corners, and forced layouts get a warning. Record while you reproduce the slowness, then zoom in on the worst part.
+- Turn on **CPU throttling** (4× or 6× slowdown) to see what your page feels like on an ordinary phone.
+- **Lighthouse** runs a full audit and suggests fixes.
+- In code, `performance.mark()` and `performance.measure()` time parts of your app and show up on the Performance panel's timeline, and a `PerformanceObserver` can report long tasks and other entries as they happen.
+
+<Js title="Marks and measures">
+
+```js
+performance.mark("sort-start");
+const data = Array.from({ length: 200_000 }, () => Math.random());
+data.sort((a, b) => a - b);
+performance.mark("sort-end");
+
+const m = performance.measure("sorting", "sort-start", "sort-end");
+console.log(`${m.name}: ${m.duration.toFixed(1)} ms`);
+console.log("all measures:", performance.getEntriesByType("measure").map((e) => e.name));
+```
+
+</Js>
+
+### Core Web Vitals
+
+Google's **Core Web Vitals** are three numbers that measure what users actually feel, collected from real visits:
+
+| Metric | Measures | Good |
+| --- | --- | --- |
+| **LCP**, Largest Contentful Paint | how soon the main content appears | under 2.5 s |
+| **INP**, Interaction to Next Paint | how quickly the page responds to clicks and keys | under 200 ms |
+| **CLS**, Cumulative Layout Shift | how much things jump around while loading | under 0.1 |
+
+Long tasks hurt INP; slow servers, big images and blocking scripts hurt LCP; images without sizes and late-loading banners hurt CLS. The `web-vitals` library measures all three in your own pages.
+
+<Callout kind="tip" title="Fix the biggest thing first">
+A typical slow page has one or two big problems (a 3 MB image, a 400 ms handler, a huge library loaded on every page) and many tiny ones. Measure, fix the biggest, measure again. Micro-optimising a loop that takes 0.2 ms is wasted effort.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `throttle(fn, ms)` that calls `fn` straight away on the first call, then ignores further calls until at least `ms` milliseconds have passed since the last call that ran. Pass the arguments through. Use `Date.now()` for the time.">
+
+```js
+function throttle(fn, ms) {
+  return (...args) => fn(...args);
+}
+```
+
+```js
+function throttle(fn, ms) {
+  let last = -Infinity;
+  return (...args) => {
+    const now = Date.now();
+    if (now - last >= ms) {
+      last = now;
+      fn(...args);
+    }
+  };
+}
+```
+
+```js
+const got = [];
+const t = throttle((x) => got.push(x), 60);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+t("a"); t("b"); await wait(30); t("c"); await wait(50); t("d"); t("e");
+return got;
+```
+
+</JsCh>
+
+<JsCh ask="Model layout thrashing. `ops` is a list of `read` and `write` steps. The layout starts clean; a `write` makes it dirty; a `read` while it's dirty forces a layout and makes it clean again. Write `forcedLayouts(ops)` returning how many layouts were forced, and `batch(ops)` returning the same steps with all reads first, then all writes.">
+
+```js
+function forcedLayouts(ops) {
+  return ops.filter((op) => op === "read").length;
+}
+function batch(ops) {
+  return ops;
+}
+```
+
+```js
+function forcedLayouts(ops) {
+  let dirty = false, forced = 0;
+  for (const op of ops) {
+    if (op === "write") dirty = true;
+    else if (dirty) { forced++; dirty = false; }
+  }
+  return forced;
+}
+function batch(ops) {
+  return [...ops.filter((o) => o === "read"), ...ops.filter((o) => o === "write")];
+}
+```
+
+```js
+const loop = ["read", "write", "read", "write", "read", "write"];
+return [forcedLayouts(loop), forcedLayouts(batch(loop)), forcedLayouts(["write", "write", "read", "read"]), batch(["write", "read"])];
+```
+
+</JsCh>
+
+<JsCh ask="Write `inChunks(items, size, work)` that returns a promise of all the results of `work(item)`, processing `size` items at a time and waiting for a `setTimeout` of 0 between chunks, so the browser can handle other events in between.">
+
+```js
+function inChunks(items, size, work) {
+  return Promise.resolve(items.map(work));
+}
+```
+
+```js
+async function inChunks(items, size, work) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) {
+    for (const item of items.slice(i, i + size)) out.push(work(item));
+    if (i + size < items.length) await new Promise((r) => setTimeout(r, 0));
+  }
+  return out;
+}
+```
+
+```js
+let breaks = 0;
+const id = setInterval(() => breaks++, 0);
+const results = await inChunks([1, 2, 3, 4, 5, 6, 7], 3, (x) => x * x);
+clearInterval(id);
+return [results, breaks > 0];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Roughly how long does the browser have per frame at 60 frames a second?", ["1 ms", "16 ms", "100 ms", "1 second"], 1, "1000 / 60 is about 16.7 ms for JavaScript, style, layout and paint together."],
+  ["What causes layout thrashing?", ["Too many CSS files", "Reading sizes straight after changing styles, over and over", "Using transform", "Using requestAnimationFrame"], 1, "Each read after a write forces an immediate layout."],
+  ["A search box should search after the user stops typing. Which tool?", ["Throttle", "Debounce", "A passive listener", "setInterval"], 1, "Debounce waits for a pause; throttle runs regularly during the activity."],
+  ["What does `{ passive: true }` promise the browser?", ["The handler is fast", "The handler won't call preventDefault, so scrolling needn't wait", "The handler runs once", "The handler runs in a worker"], 1, "The browser can then start scrolling immediately."],
+  ["Which Core Web Vital measures how quickly the page responds to a click?", ["LCP", "CLS", "INP", "TTFB"], 2, "Interaction to Next Paint; long tasks are its main enemy."],
+]} />
+
+## Exercises
+
+### 1. Find and fix a janky scroll handler
+Build a long page with a scroll handler that, on every scroll event, loops over 200 cards, reads each one's `getBoundingClientRect()` and sets a class when it's on screen. Record it in the Performance panel with 4× CPU throttling. Then fix it twice: once with read-then-write batching inside a `requestAnimationFrame`, once with an IntersectionObserver. Record again and compare.
+
+### 2. Measure a real site
+Run Lighthouse on a site you use often, on mobile settings. Pick the two biggest opportunities it lists, look at them in the Network and Performance panels, and write a short note explaining what you'd change and why.
+
+### 3. Virtual list
+Render a list of 100,000 rows that scrolls smoothly by only creating elements for the rows currently visible (plus a few extra), reusing them as the user scrolls. Compare memory and scrolling smoothness with rendering all 100,000 rows at once.

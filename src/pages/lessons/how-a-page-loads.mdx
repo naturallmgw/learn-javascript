@@ -1,0 +1,324 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "How a page loads"
+track: d
+module: d1
+meta: "about 40 minutes · HTML, CSS and JavaScript together · the DOM tree · script placement · defer, async and modules · DOMContentLoaded and load · the window object · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Welcome to the Orange line, where JavaScript meets the web page. Before you change a page you need to know how the browser builds one: it reads the HTML from top to bottom, turns it into a tree of objects called the DOM, and runs your scripts at moments you choose. Get the timing right and your code always finds what it's looking for."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d1-loading" wide caption="The browser reads HTML from top to bottom and builds the DOM as it goes. A plain script stops the reading until it has downloaded and run; <b>defer</b> and <b>module</b> scripts wait until the whole document has been read; <b>async</b> scripts run whenever they arrive." />
+
+## Three languages, one page
+
+A web page is made of three languages that each have one job:
+
+- **HTML** says what is on the page: headings, paragraphs, buttons, forms.
+- **CSS** says how it looks: colours, sizes, layout.
+- **JavaScript** says what it does: reacting to clicks, fetching data, changing the page.
+
+The browser downloads the HTML file first. As it reads it, it finds links to CSS files, script files and images, and fetches those too. From the HTML it builds the **DOM** (Document Object Model): a tree of JavaScript objects, one for every element, which your scripts can read and change. Change the DOM and the browser redraws the page to match.
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>My page</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <h1>Hello</h1>
+    <p>Some <em>text</em>.</p>
+  </body>
+</html>
+```
+
+## The DOM is a tree
+
+Every element becomes a **node** in the tree. The `html` element is the root; `head` and `body` are its children; the `h1` and `p` are children of `body`, and the `em` is a child of the `p`. Text inside elements becomes **text nodes**.
+
+The global `document` object is your way into the tree. `document.documentElement` is the `html` element, `document.head` and `document.body` are what they say, and every element has `children`, `parentElement` and friends for moving around:
+
+<Dom title="Walking the tree" height="150">
+
+```html
+<h1>Recipes</h1>
+<ul id="list">
+  <li>Pancakes</li>
+  <li>Soup <em>(quick)</em></li>
+</ul>
+```
+
+```js
+console.log(document.documentElement.nodeName);  // the root
+console.log(document.body.children.length, "children in body");
+
+const list = document.getElementById("list");
+for (const child of list.children) {
+  console.log(child.nodeName, "→", child.textContent);
+}
+console.log("The list's parent is", list.parentElement.nodeName);
+
+const em = document.querySelector("em");
+console.log("em is inside", em.parentElement.nodeName, "inside", em.parentElement.parentElement.id);
+```
+
+</Dom>
+
+Station O2 covers finding elements properly. For now notice that `nodeName` is in capitals for HTML elements, and that `textContent` gives all the text inside an element, including its children's text.
+
+## When does my script run?
+
+The browser reads the HTML from top to bottom. When it meets an ordinary `<script>` tag, it **stops**, downloads the script if needed, runs it, and only then carries on reading. Two things follow from this:
+
+1. A script can only see the elements that come **before** it in the HTML. Anything below it doesn't exist yet.
+2. A big script at the top of the page makes the whole page wait before anything appears.
+
+Watch it happen. The first script runs before the paragraph has been read:
+
+<Dom title="A script can't see what comes after it" height="120">
+
+```html
+<script>
+  console.log("early script finds:", document.getElementById("later"));
+</script>
+<p id="later">I'm below the first script.</p>
+<script>
+  console.log("late script finds:", document.getElementById("later").textContent);
+</script>
+```
+
+```js
+// the lab's own script runs at the very end of the body
+console.log("readyState now:", document.readyState);
+```
+
+</Dom>
+
+`document.getElementById` returns `null` when nothing matches, which is why the classic beginner error is `Cannot read properties of null` from a script placed in the `head`.
+
+### defer, async and modules
+
+You can tell the browser not to stop for a script:
+
+| Attribute | Downloads | Runs | Order kept? |
+| --- | --- | --- | --- |
+| none | stops reading | immediately | yes |
+| `defer` | alongside reading | after the whole document is read, before `DOMContentLoaded` | yes |
+| `async` | alongside reading | as soon as it arrives, even mid-page | no |
+| `type="module"` | alongside reading | like `defer` (add `async` to change that) | yes |
+
+The modern advice is simple: put your scripts in the `head` with **`defer`** or as **`type="module"`**. They download early, never block the page, run in order, and can see the whole document. Use `async` only for independent scripts such as analytics that don't care about the page or each other.
+
+```html
+<head>
+  <script src="vendor.js" defer></script>
+  <script src="app.js" defer></script>      <!-- runs after vendor.js -->
+  <script type="module" src="main.js"></script>
+  <script src="analytics.js" async></script> <!-- whenever it's ready -->
+</head>
+```
+
+<Callout kind="note" title="Inline scripts and defer">
+`defer` and `async` only work on scripts with a `src`. An inline `<script>` always runs immediately where it stands. An inline `<script type="module">` is deferred, though.
+</Callout>
+
+## Loading events
+
+The document tells you how far loading has got through `document.readyState` and two events:
+
+- **`DOMContentLoaded`** fires on `document` once the HTML has been read and the DOM is complete (and deferred scripts have run). Images may still be loading. This is the moment most code wants.
+- **`load`** fires on `window` once everything has finished, including images, styles and iframes.
+- `readyState` goes from `"loading"` to `"interactive"` (DOM ready) to `"complete"` (everything loaded).
+
+<Dom title="Each loading stage" height="140">
+
+```html
+<h2>Loading report</h2>
+<ol id="stages"></ol>
+<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/%3E" alt="">
+```
+
+```js
+const stages = document.getElementById("stages");
+function report(what) {
+  const li = document.createElement("li");
+  li.textContent = `${what} (readyState: ${document.readyState})`;
+  stages.append(li);
+  console.log(what, "at", Math.round(performance.now()), "ms");
+}
+
+report("script runs");
+document.addEventListener("DOMContentLoaded", () => report("DOMContentLoaded"));
+window.addEventListener("load", () => report("load"));
+```
+
+</Dom>
+
+A script that might run either before or after the DOM is ready (a library, say) can check first:
+
+```js
+function whenReady(fn) {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", fn, { once: true });
+  } else {
+    fn(); // already past that point
+  }
+}
+```
+
+There are also events for leaving: `pagehide` fires when the user navigates away or closes the tab, and `visibilitychange` (station O8) fires when the tab is hidden. Save unsaved work in those, not in `beforeunload`, which is unreliable on phones.
+
+## The window object
+
+In a browser, the global object is **`window`** (also reachable as `globalThis`). It holds everything the browser gives your code: `document`, `location` (the address), `history`, `navigator` (facts about the browser), `localStorage`, `setTimeout`, `fetch`, `alert` and the size of the viewport.
+
+<Dom title="What the window knows" height="80">
+
+```html
+<p>Open the console below.</p>
+```
+
+```js
+console.log("window is globalThis:", window === globalThis);
+console.log("viewport:", innerWidth, "×", innerHeight);
+console.log("language:", navigator.language);
+console.log("online:", navigator.onLine);
+console.log("protocol:", location.protocol);
+
+var oldStyle = "I'm on window";   // var at the top level of a classic script
+let newStyle = "I'm not";
+console.log(window.oldStyle, "/", window.newStyle);
+```
+
+</Dom>
+
+The last two lines show an old trap: top-level `var` declarations and function declarations in a classic script become properties of `window`, where they can clash with other scripts. `let`, `const` and modules don't do this, which is one more reason to use them.
+
+<Callout kind="warn" title="Labs run in a sandbox">
+Page labs on this site run in a sandboxed frame, so `location` shows something odd and storage and pop-ups are switched off. In your own pages all of this works normally.
+</Callout>
+
+## Challenges
+
+<DomCh ask="Add one `li` to the `#log` list for each loading stage, with exactly the text `script`, then `DOMContentLoaded`, then `load`, in the order they happen.">
+
+```html
+<ol id="log"></ol>
+```
+
+```js
+const log = document.getElementById("log");
+function add(text) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  log.append(li);
+}
+add("script");
+```
+
+```js
+const log = document.getElementById("log");
+function add(text) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  log.append(li);
+}
+add("script");
+document.addEventListener("DOMContentLoaded", () => add("DOMContentLoaded"));
+window.addEventListener("load", () => add("load"));
+```
+
+```js
+await new Promise((r) => setTimeout(r, 100));
+return [...document.querySelectorAll("#log li")].map((li) => li.textContent);
+```
+
+</DomCh>
+
+<JsCh ask="Write `runOrder(scripts)`. Each script is ``{ name, type }`` where type is `classic`, `defer` or `module`, listed in the order they appear in the HTML (none are async). Return the names in the order the browser runs them: classic scripts as the page is read, then deferred and module scripts in document order.">
+
+```js
+function runOrder(scripts) {
+  return scripts.map((s) => s.name);
+}
+```
+
+```js
+function runOrder(scripts) {
+  const now = scripts.filter((s) => s.type === "classic");
+  const later = scripts.filter((s) => s.type !== "classic");
+  return [...now, ...later].map((s) => s.name);
+}
+```
+
+```js
+return [
+  runOrder([{ name: "a", type: "defer" }, { name: "b", type: "classic" }, { name: "c", type: "module" }, { name: "d", type: "classic" }]),
+  runOrder([{ name: "x", type: "classic" }]),
+  runOrder([{ name: "m", type: "module" }, { name: "d", type: "defer" }]),
+];
+```
+
+</JsCh>
+
+<DomCh ask="Put the number of elements inside `#app` (at any depth, not counting `#app` itself) into the `#count` span as text. Use the tree, not a hard-coded number.">
+
+```html
+<div id="app">
+  <header><h1>Shop</h1><nav><a href="#">Home</a> <a href="#">Cart</a></nav></header>
+  <main><p>Welcome to <strong>the shop</strong>.</p></main>
+</div>
+<p>Elements: <span id="count">?</span></p>
+```
+
+```js
+document.getElementById("count").textContent = "7";
+```
+
+```js
+function countDescendants(el) {
+  let n = 0;
+  for (const child of el.children) n += 1 + countDescendants(child);
+  return n;
+}
+document.getElementById("count").textContent = String(countDescendants(document.getElementById("app")));
+```
+
+```js
+return document.getElementById("count").textContent;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A script in the `head` without defer runs `document.querySelector(\"h1\")` and gets null. Why?", ["The h1 has the wrong class", "The browser hasn't read the body yet when the script runs", "querySelector only works in modules", "Scripts can't read headings"], 1, "An ordinary script runs as soon as the parser reaches it, before anything below it exists."],
+  ["Which script attribute keeps the order and waits for the whole document?", ["async", "defer", "nomodule", "none"], 1, "Deferred scripts run in order once the document has been read."],
+  ["Which event fires first?", ["load", "DOMContentLoaded", "They fire at the same time", "It depends on the script"], 1, "DOMContentLoaded comes when the DOM is ready; load waits for images and styles too."],
+  ["How do module scripts behave by default?", ["Like plain scripts", "Like defer", "Like async", "They never run in the head"], 1, "type=module scripts are deferred unless you add async."],
+  ["What is `window` in a browser?", ["The page's HTML", "The global object with document, location and browser APIs", "A DOM element", "Only the visible part of the page"], 1, "window is the global object; globalThis points to it in browsers."],
+]} />
+
+## Exercises
+
+### 1. Loading timeline
+Make a page with a large image, a deferred script and an async script (use page labs or your own files). Log `performance.now()` at the start of each script and in `DOMContentLoaded` and `load`. Draw the timeline and explain the order you see.
+
+### 2. Fix the broken page
+Take a page whose script in the `head` fails with `Cannot read properties of null`. Fix it three different ways: move the script, add `defer`, and wrap the code in a `DOMContentLoaded` listener. Which fix would you use in a real project, and why?
+
+### 3. Draw the tree
+Pick a short page you know and draw its DOM tree on paper, including text nodes. Then write a function `printTree(el, indent)` that prints each element's `nodeName` with indentation, and compare its output with your drawing.

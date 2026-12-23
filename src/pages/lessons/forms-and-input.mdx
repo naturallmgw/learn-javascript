@@ -1,0 +1,354 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Forms and input"
+track: d
+module: d5
+meta: "about 50 minutes · reading form values · FormData · input versus change · built-in validation · the Constraint Validation API · custom messages · submit handling · select, checkbox and radio · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Forms are how people talk to your app: sign-ups, searches, checkouts, settings. HTML already does a lot of the work, including checking that an email looks like an email. In this station you'll read every kind of input, let the browser validate what it can, add your own friendly checks, and handle the submit yourself."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d5-form" wide caption="On submit, the browser first checks every field against its HTML rules. If any fail, it shows a message and stops. If all pass, the submit event fires: your code calls preventDefault, reads the values with FormData and sends them itself." />
+
+## Reading values
+
+Every form control has a **`value`** property holding what's in it right now, always as a **string**. Checkboxes and radio buttons use **`checked`** (true or false) instead. A `<select>` has a `value` too: the `value` of the chosen option.
+
+<Dom title="Every kind of control" height="250">
+
+```html
+<form id="f">
+  <label>Name <input name="name" value="Ada"></label><br>
+  <label>Age <input name="age" type="number" value="36"></label><br>
+  <label>Plan
+    <select name="plan">
+      <option value="free">Free</option>
+      <option value="pro" selected>Pro</option>
+    </select>
+  </label><br>
+  <label><input type="checkbox" name="news" checked> Send me news</label><br>
+  Size:
+  <label><input type="radio" name="size" value="s"> S</label>
+  <label><input type="radio" name="size" value="m" checked> M</label>
+  <label><input type="radio" name="size" value="l"> L</label><br>
+  <textarea name="note">Hello</textarea>
+</form>
+```
+
+```js
+const f = document.getElementById("f");
+// form.elements gives every control by its name
+const el = f.elements;
+console.log("name:", el.name.value);
+console.log("age:", el.age.value, typeof el.age.value, "→ as a number:", el.age.valueAsNumber);
+console.log("plan:", el.plan.value);
+console.log("news?", el.news.checked);
+console.log("size:", el.size.value);  // a radio group's value is the checked one
+console.log("note:", el.note.value);
+```
+
+</Dom>
+
+Give every control a **`name`**. It's how `form.elements`, `FormData` and the server identify the field, and radio buttons with the same name form one group.
+
+## input versus change
+
+Two events tell you a field changed:
+
+- **`input`** fires on every keystroke, paste or slider movement. Use it for live feedback, such as a character counter or a search box.
+- **`change`** fires when the user **commits** a change: when a text box loses focus after editing, or immediately for checkboxes, radios, selects and file pickers.
+
+<Dom title="Live counter with input" parts="html css js" height="170">
+
+```html
+<label for="bio">Short bio</label>
+<textarea id="bio" maxlength="80" rows="3"></textarea>
+<p id="left"></p>
+```
+
+```css
+textarea { width: 100%; box-sizing: border-box; }
+#left.low { color: #c33; font-weight: bold; }
+```
+
+```js
+const bio = document.getElementById("bio");
+const left = document.getElementById("left");
+function update() {
+  const remaining = bio.maxLength - bio.value.length;
+  left.textContent = `${remaining} characters left`;
+  left.classList.toggle("low", remaining < 10);
+}
+bio.addEventListener("input", update);
+bio.addEventListener("change", () => console.log("change: committed", JSON.stringify(bio.value)));
+update();
+```
+
+</Dom>
+
+## Handling submit
+
+Listen for **`submit` on the form**, not `click` on the button. Submit fires for the button, for pressing Enter in a text field, and for `form.requestSubmit()`. Call `preventDefault()` to stop the browser's own submission (which would reload the page), then read the values.
+
+**`FormData`** collects every named field of a form in one go. Turn it into a plain object with `Object.fromEntries`, or send it straight to a server with `fetch` (station G6):
+
+<Dom title="Submit with FormData" height="200">
+
+```html
+<form id="signup">
+  <input name="email" type="email" placeholder="Email" required>
+  <input name="password" type="password" placeholder="Password" required minlength="8">
+  <label><input type="checkbox" name="terms" required> I accept the rules</label>
+  <button>Create account</button>
+</form>
+<pre id="out"></pre>
+```
+
+```js
+const form = document.getElementById("signup");
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = new FormData(form);
+  const values = Object.fromEntries(data);
+  values.password = "•".repeat(values.password.length); // never log real passwords
+  document.getElementById("out").textContent = JSON.stringify(values, null, 2);
+  console.log("ready to send:", values);
+  // await fetch("/api/signup", { method: "POST", body: data });
+});
+```
+
+</Dom>
+
+Try submitting it empty: nothing logs, and the browser points at the first problem. That's built-in validation at work. A ticked checkbox appears in `FormData` as `"on"`; an unticked one doesn't appear at all. For several checkboxes with the same name, use `data.getAll("name")`.
+
+## Built-in validation
+
+HTML attributes describe what a valid value looks like, and the browser checks them before `submit` fires:
+
+| Attribute | Rule |
+| --- | --- |
+| `required` | must not be empty (or must be ticked) |
+| `type="email"`, `type="url"` | must look like an email or address |
+| `minlength`, `maxlength` | text length limits |
+| `min`, `max`, `step` | number and date limits |
+| `pattern` | must match a regular expression (the whole value) |
+
+CSS can style the results with `:valid`, `:invalid` and, better, `:user-invalid`, which only applies once the user has interacted with the field, so a fresh form isn't covered in red.
+
+<Callout kind="warn" title="Check on the server too">
+Browser validation is for the user's convenience. Anyone can switch it off or send data to your server without a browser at all. The server must always check everything again (station N7).
+</Callout>
+
+## The Constraint Validation API
+
+JavaScript can see and control the same checks:
+
+- `input.validity` is an object of true/false flags: `valueMissing`, `typeMismatch`, `tooShort`, `rangeOverflow`, `patternMismatch`, `customError` and `valid`.
+- `input.validationMessage` is the browser's message for the current problem.
+- `input.checkValidity()` returns true or false; `form.checkValidity()` checks every field.
+- `input.reportValidity()` checks and also shows the message bubble.
+- `input.setCustomValidity("message")` marks the field invalid with your own message; `setCustomValidity("")` clears it.
+
+`setCustomValidity` is how you add rules HTML can't express, such as "the two passwords must match", while keeping the browser's own message display:
+
+<Dom title="Custom rules and friendly messages" parts="html css js" height="240">
+
+```html
+<form id="pw" novalidate>
+  <label>Password <input id="p1" type="password" required minlength="8"></label>
+  <label>Again <input id="p2" type="password" required></label>
+  <p class="err" id="err"></p>
+  <button>Save</button>
+</form>
+```
+
+```css
+label { display: block; margin: 6px 0; }
+input:user-invalid { border-color: #d33; outline-color: #d33; }
+.err { color: #c33; min-height: 1.5em; margin: 4px 0; }
+```
+
+```js
+const form = document.getElementById("pw");
+const p1 = document.getElementById("p1"), p2 = document.getElementById("p2");
+const err = document.getElementById("err");
+
+function messageFor(input) {
+  const v = input.validity;
+  if (v.valueMissing) return "Please fill this in.";
+  if (v.tooShort) return `Use at least ${input.minLength} characters (you have ${input.value.length}).`;
+  if (v.customError) return input.validationMessage;
+  return "";
+}
+
+function checkMatch() {
+  p2.setCustomValidity(p2.value && p2.value !== p1.value ? "The passwords don't match." : "");
+}
+p1.addEventListener("input", checkMatch);
+p2.addEventListener("input", checkMatch);
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  checkMatch();
+  const bad = [p1, p2].find((i) => !i.checkValidity());
+  err.textContent = bad ? messageFor(bad) : "";
+  if (bad) bad.focus();
+  else console.log("saved!");
+});
+```
+
+</Dom>
+
+`novalidate` on the form switches off the browser's bubbles so you can show messages your own way, while the validity flags still work. Good form messages say what to do ("Use at least 8 characters"), not just what went wrong ("Invalid input"), and appear next to the field they're about.
+
+## Good habits for forms
+
+- Every input needs a `<label>`, either wrapping it or linked with `for` and `id`. Labels make the click target bigger and let screen readers announce the field (station O10).
+- Use the right `type` (`email`, `tel`, `number`, `date`) so phones show the right keyboard, and `autocomplete` values such as `"email"` or `"new-password"` so browsers can fill them in.
+- Disable the submit button while sending, and show what happened afterwards.
+- Don't block pasting into fields, and don't clear the form when one field is wrong.
+
+## Challenges
+
+<JsCh ask="Write `validate(user)` for a sign-up object ``{ name, email, age }``. Return an object holding a message for each bad field and nothing for good ones: name must be at least 2 characters after trimming (`Name is too short`), email must contain an `@` with text on both sides (`Email looks wrong`), age must be a whole number from 13 to 120 (`Age must be 13 to 120`).">
+
+```js
+function validate(user) {
+  const errors = {};
+  if (user.name.length < 2) errors.name = "Name is too short";
+  return errors;
+}
+```
+
+```js
+function validate({ name, email, age }) {
+  const errors = {};
+  if (String(name).trim().length < 2) errors.name = "Name is too short";
+  if (!/^[^@\s]+@[^@\s]+$/.test(String(email))) errors.email = "Email looks wrong";
+  const n = Number(age);
+  if (!Number.isInteger(n) || n < 13 || n > 120) errors.age = "Age must be 13 to 120";
+  return errors;
+}
+```
+
+```js
+return [
+  validate({ name: "Ada", email: "ada@example.com", age: 36 }),
+  validate({ name: " A ", email: "nope", age: 12 }),
+  validate({ name: "Bo", email: "@x", age: "40" }),
+  validate({ name: "Cy", email: "c@y", age: 20.5 }),
+];
+```
+
+</JsCh>
+
+<DomCh ask="When the form is submitted, stop the page reloading and put the order into `#summary` as text like `2 × Tea (large), extras: milk, honey`. Use FormData: the extras are checkboxes sharing one name. Write `none` if no extras are ticked.">
+
+```html
+<form id="order">
+  <input name="qty" type="number" value="2">
+  <select name="drink"><option>Coffee</option><option selected>Tea</option></select>
+  <label><input type="radio" name="size" value="small"> small</label>
+  <label><input type="radio" name="size" value="large" checked> large</label>
+  <label><input type="checkbox" name="extra" value="milk" checked> milk</label>
+  <label><input type="checkbox" name="extra" value="sugar"> sugar</label>
+  <label><input type="checkbox" name="extra" value="honey" checked> honey</label>
+  <button>Order</button>
+</form>
+<p id="summary"></p>
+```
+
+```js
+const form = document.getElementById("order");
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = new FormData(form);
+  document.getElementById("summary").textContent = `${data.get("qty")} × ${data.get("drink")}`;
+});
+```
+
+```js
+const form = document.getElementById("order");
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = new FormData(form);
+  const extras = data.getAll("extra");
+  document.getElementById("summary").textContent =
+    `${data.get("qty")} × ${data.get("drink")} (${data.get("size")}), extras: ${extras.length ? extras.join(", ") : "none"}`;
+});
+```
+
+```js
+const form = document.getElementById("order");
+const fire = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+fire();
+const first = document.getElementById("summary").textContent;
+form.elements.extra.forEach((b) => (b.checked = false));
+form.elements.size.value = "small";
+fire();
+return [first, document.getElementById("summary").textContent];
+```
+
+</DomCh>
+
+<DomCh ask="Make the second email field report a custom error `Emails don’t match` (with setCustomValidity) whenever it differs from the first, and clear the error when they match. Update it on every `input` event of either field.">
+
+```html
+<input id="e1" type="email" value="sam@example.com">
+<input id="e2" type="email" value="">
+```
+
+```js
+const e1 = document.getElementById("e1"), e2 = document.getElementById("e2");
+e2.addEventListener("input", () => {
+  if (e1.value !== e2.value) e2.setCustomValidity("Emails don’t match");
+});
+```
+
+```js
+const e1 = document.getElementById("e1"), e2 = document.getElementById("e2");
+const sync = () => e2.setCustomValidity(e1.value === e2.value ? "" : "Emails don’t match");
+e1.addEventListener("input", sync);
+e2.addEventListener("input", sync);
+```
+
+```js
+const e1 = document.getElementById("e1"), e2 = document.getElementById("e2");
+const type = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };
+const states = [];
+type(e2, "sam@exam"); states.push(e2.validationMessage);
+type(e2, "sam@example.com"); states.push(e2.validity.valid);
+type(e1, "pat@example.com"); states.push(e2.validationMessage);
+return states;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What type is `input.value` for `<input type=\"number\">`?", ["number", "string", "It depends on what was typed", "bigint"], 1, "value is always a string; use valueAsNumber or Number() for a number."],
+  ["Which event should you listen to for handling a form being sent?", ["click on the button", "submit on the form", "change on the form", "keydown Enter"], 1, "submit covers the button, Enter and requestSubmit."],
+  ["How does an unticked checkbox appear in FormData?", ["As \"off\"", "As false", "It doesn't appear", "As an empty string"], 2, "Only ticked checkboxes are included, with the value \"on\" unless you set one."],
+  ["How do you add a rule HTML attributes can't express, such as matching passwords?", ["pattern=\"same\"", "setCustomValidity on the field", "Throw an error in submit", "required=\"match\""], 1, "An empty string clears the custom error again."],
+  ["Why must the server check the data again?", ["Browsers are often wrong", "Anyone can bypass browser validation or send requests without a browser", "Servers can't read FormData", "It's only needed for passwords"], 1, "Client-side validation is for convenience, not security."],
+]} />
+
+## Exercises
+
+### 1. A friendly sign-up form
+Build a sign-up form with name, email, password, password again and a terms checkbox. Show a message under each field once the user leaves it (on `blur`), mark bad fields with `aria-invalid="true"`, and only enable the submit button when everything is valid.
+
+### 2. Save as you type
+Make a long feedback form that saves its values to `localStorage` (station O7) on every `input`, restores them when the page loads, and clears the saved copy after a successful submit.
+
+### 3. Dynamic fields
+Make an invoice form where the user can add and remove line items (description, quantity, price). Keep a live total at the bottom, and on submit build an array of line objects from the form.

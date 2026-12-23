@@ -1,0 +1,365 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Styles and animation"
+track: d
+module: d6
+meta: "about 50 minutes · the style property · classes over inline styles · getComputedStyle · CSS custom properties from JavaScript · transitions · requestAnimationFrame · the Web Animations API · prefers-reduced-motion · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript and CSS work best as a team: CSS describes how things look and move, and JavaScript decides when. In this station you'll change styles the right way, drive a whole theme from a couple of CSS variables, make things move smoothly with transitions, requestAnimationFrame and the Web Animations API, and respect people who'd rather things didn't move at all."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d6-frame" wide caption="A screen shows about 60 pictures a second, so the browser has roughly 16 milliseconds per frame. In that time it runs your JavaScript, works out styles and layout, and paints. requestAnimationFrame runs your code at the start of each frame, just in time for the next picture." />
+
+## Inline styles with the style property
+
+Every element has a **`style`** object holding its **inline** styles (the ones in its `style` attribute). CSS property names become camelCase: `background-color` is `style.backgroundColor`, `font-size` is `style.fontSize`. Values are strings and need their units:
+
+```js
+box.style.backgroundColor = "tomato";
+box.style.width = "200px";        // "200" alone does nothing
+box.style.transform = `translateX(${x}px)`;
+box.style.removeProperty("width"); // or box.style.width = ""
+```
+
+Reading `el.style.color` only shows inline styles. To find what an element **actually** looks like after every stylesheet has been applied, use **`getComputedStyle(el)`**:
+
+<Dom title="Inline style versus computed style" parts="html css js" height="140">
+
+```html
+<p id="p" class="note">A styled paragraph</p>
+```
+
+```css
+.note { color: rebeccapurple; font-size: 18px; padding: 6px; border-left: 4px solid currentColor; }
+```
+
+```js
+const p = document.getElementById("p");
+console.log("inline color:", JSON.stringify(p.style.color)); // empty: it's set in CSS, not inline
+console.log("computed color:", getComputedStyle(p).color);
+console.log("computed font-size:", getComputedStyle(p).fontSize);
+
+p.style.color = "teal";
+console.log("after inline change:", p.style.color, "/", getComputedStyle(p).color);
+```
+
+</Dom>
+
+Computed colours come back as `rgb(...)` and sizes as pixels, whatever unit the CSS used.
+
+## Prefer classes over inline styles
+
+Setting many styles from JavaScript scatters your design across code and stylesheets. It's usually better to describe each **state** as a class in CSS and let JavaScript switch classes (station O2):
+
+```js
+// fiddly and hard to change later
+card.style.border = "2px solid gold";
+card.style.boxShadow = "0 0 12px gold";
+card.style.transform = "scale(1.03)";
+
+// clear: the look lives in CSS, the logic in JS
+card.classList.add("selected");
+```
+
+Inline styles are right for values that are truly dynamic: a position that follows the pointer, a width that shows progress, a colour the user picked. And even then, a **CSS custom property** is often neater.
+
+## CSS custom properties from JavaScript
+
+Custom properties (CSS variables) such as `--accent` are inherited down the tree, and JavaScript can set them with `style.setProperty("--accent", value)`. Set a few on the root element and your whole design follows, with no need to touch individual elements:
+
+<Dom title="A theme from two variables" parts="html css js" height="200">
+
+```html
+<div class="card"><h3>Weekly report</h3><p>Everything is on track.</p><button>Details</button></div>
+<label>Accent <input type="color" id="accent" value="#2f6fde"></label>
+<label>Roundness <input type="range" id="round" min="0" max="24" value="8"></label>
+```
+
+```css
+:root { --accent: #2f6fde; --radius: 8px; }
+.card { border: 2px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 8px; }
+.card h3 { color: var(--accent); margin: 0 0 4px; }
+.card button { background: var(--accent); color: white; border: 0; border-radius: var(--radius); padding: 4px 12px; }
+```
+
+```js
+const root = document.documentElement;
+document.getElementById("accent").addEventListener("input", (e) => {
+  root.style.setProperty("--accent", e.target.value);
+});
+document.getElementById("round").addEventListener("input", (e) => {
+  root.style.setProperty("--radius", e.target.value + "px");
+});
+console.log("accent is", getComputedStyle(root).getPropertyValue("--accent").trim());
+```
+
+</Dom>
+
+This is how most dark-mode switches work, including the one on this site: a `data-theme` attribute on `html` swaps a set of variables.
+
+## Transitions: let CSS do the moving
+
+The simplest animation needs almost no JavaScript. Give an element a CSS **`transition`**, then change a property (usually by switching a class). The browser animates between the old and new values. The `transitionend` event tells you when it's finished.
+
+<Dom title="A transition triggered by a class" parts="html css js" height="170">
+
+```html
+<button id="toggle">Open the panel</button>
+<div id="panel">Hello! I slid in with a CSS transition.</div>
+```
+
+```css
+#panel { margin-top: 10px; padding: 12px; background: #e7f0ff; border-radius: 8px;
+  opacity: 0; transform: translateY(-10px); transition: opacity .3s ease, transform .3s ease; }
+#panel.open { opacity: 1; transform: none; }
+```
+
+```js
+const panel = document.getElementById("panel");
+const button = document.getElementById("toggle");
+button.addEventListener("click", () => {
+  const open = panel.classList.toggle("open");
+  button.textContent = open ? "Close the panel" : "Open the panel";
+});
+panel.addEventListener("transitionend", (e) => console.log("finished animating", e.propertyName));
+```
+
+</Dom>
+
+Animate **`transform`** and **`opacity`** when you can. The browser can move and fade an element without recalculating the layout of the page, which keeps animations smooth even on slow phones. Animating `width`, `height`, `top` or `margin` forces layout work every frame (station O11).
+
+## requestAnimationFrame
+
+For animation driven by code, such as a counter that ticks up, a game or anything that follows physics, use **`requestAnimationFrame(callback)`**. It runs your callback just before the browser draws the next frame and passes a high-precision timestamp. Ask for the next frame inside the callback to keep the loop going.
+
+Never animate with `setInterval(fn, 16)`: it isn't in step with the screen, keeps running in hidden tabs and drifts. `requestAnimationFrame` pauses in background tabs and matches the display's refresh rate, whether that's 60 or 120 frames a second.
+
+The key to smooth animation is to base progress on **elapsed time**, not on counting frames, so it finishes on time whatever the frame rate:
+
+<Dom title="An animated counter" parts="html css js" height="150">
+
+```html
+<p>Visitors: <strong id="num">0</strong></p>
+<button id="go">Count to 12,480</button>
+```
+
+```css
+#num { font-size: 28px; font-variant-numeric: tabular-nums; }
+```
+
+```js
+const num = document.getElementById("num");
+const easeOut = (t) => 1 - (1 - t) ** 3;   // fast start, gentle finish
+
+function animateCount(to, duration = 1200) {
+  const start = performance.now();
+  function frame(now) {
+    const t = Math.min(1, (now - start) / duration); // 0 → 1
+    num.textContent = Math.round(easeOut(t) * to).toLocaleString("en");
+    if (t < 1) requestAnimationFrame(frame);
+    else console.log("done after", Math.round(now - start), "ms");
+  }
+  requestAnimationFrame(frame);
+}
+document.getElementById("go").addEventListener("click", () => animateCount(12480));
+```
+
+</Dom>
+
+An **easing function** turns linear progress `t` (from 0 to 1) into something that feels natural. `easeOut` above starts fast and slows down, like an object coming to rest. `cancelAnimationFrame(id)` stops a frame you've requested.
+
+## The Web Animations API
+
+Between CSS transitions and hand-written loops sits **`element.animate(keyframes, options)`**. It gives you CSS-quality animations, run by the browser, with full control from JavaScript: you can pause, reverse, change speed and wait for the end with a promise.
+
+<Dom title="element.animate" parts="html css js" height="170" nocheck>
+
+```html
+<div id="ball"></div>
+<button id="bounce">Bounce</button> <button id="pause">Pause / play</button>
+```
+
+```css
+#ball { width: 40px; height: 40px; border-radius: 50%; background: coral; margin: 10px 0 14px; }
+```
+
+```js
+const ball = document.getElementById("ball");
+let anim;
+document.getElementById("bounce").addEventListener("click", async () => {
+  anim = ball.animate(
+    [
+      { transform: "translateX(0)" },
+      { transform: "translateX(220px) scale(1.2)", offset: 0.6 },
+      { transform: "translateX(260px)" },
+    ],
+    { duration: 900, easing: "ease-in-out", iterations: 2, direction: "alternate" },
+  );
+  await anim.finished;
+  console.log("the animation finished");
+});
+document.getElementById("pause").addEventListener("click", () => {
+  if (!anim) return;
+  anim.playState === "running" ? anim.pause() : anim.play();
+  console.log("state:", anim.playState);
+});
+```
+
+</Dom>
+
+## Respect reduced motion
+
+Some people get dizzy or sick from movement on screen, and many turn on a "reduce motion" setting in their operating system. Respect it, in CSS:
+
+```css
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+```
+
+and in JavaScript, with `matchMedia`:
+
+```js
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+function animateCount(to) {
+  if (reduce.matches) { num.textContent = to.toLocaleString(); return; } // just show the result
+  // ...animate as before
+}
+reduce.addEventListener("change", () => console.log("setting changed:", reduce.matches));
+```
+
+Reduced motion doesn't mean no feedback: fades and colour changes are usually fine. It means no large movements, zooms, parallax or spinning.
+
+<Callout kind="tip" title="matchMedia for any media query">
+`matchMedia` works with any CSS media query, such as `"(max-width: 600px)"` or `"(prefers-color-scheme: dark)"`, so JavaScript can follow the same breakpoints and preferences as your CSS.
+</Callout>
+
+## Challenges
+
+<DomCh ask="Make the `#theme` button switch the `data-theme` attribute on the `html` element between `light` and `dark`, and set the button's text to `Dark mode` when the theme is light and `Light mode` when it's dark. Start in light mode.">
+
+```html
+<button id="theme">Dark mode</button>
+```
+
+```js
+const btn = document.getElementById("theme");
+btn.addEventListener("click", () => {
+  document.documentElement.dataset.theme = "dark";
+  btn.textContent = "Light mode";
+});
+```
+
+```js
+const root = document.documentElement;
+const btn = document.getElementById("theme");
+root.dataset.theme = "light";
+btn.addEventListener("click", () => {
+  const dark = root.dataset.theme !== "dark";
+  root.dataset.theme = dark ? "dark" : "light";
+  btn.textContent = dark ? "Light mode" : "Dark mode";
+});
+```
+
+```js
+const btn = document.getElementById("theme");
+const seen = [];
+for (let i = 0; i < 3; i++) { btn.click(); seen.push([document.documentElement.dataset.theme, btn.textContent]); }
+return seen;
+```
+
+</DomCh>
+
+<JsCh ask="Write `easeInOut(t)` (quadratic: `2t²` for t below 0.5, otherwise `1 − (−2t + 2)² / 2`) and `frames(from, to, n)` that returns `n + 1` values from `from` to `to` at evenly spaced times, eased with `easeInOut` and rounded to whole numbers.">
+
+```js
+function easeInOut(t) {
+  return t;
+}
+function frames(from, to, n) {
+  return Array.from({ length: n + 1 }, (_, i) => Math.round(from + (to - from) * (i / n)));
+}
+```
+
+```js
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+}
+function frames(from, to, n) {
+  return Array.from({ length: n + 1 }, (_, i) => Math.round(from + (to - from) * easeInOut(i / n)));
+}
+```
+
+```js
+return [easeInOut(0), easeInOut(0.25), easeInOut(0.5), easeInOut(1), frames(0, 100, 4), frames(50, 10, 2)];
+```
+
+</JsCh>
+
+<DomCh ask="When the slider `#size` changes (on `input`), set the CSS custom property `--size` on `#box` to the slider's value in pixels, like `120px`, and show the same text in `#label`.">
+
+```html
+<input id="size" type="range" min="40" max="200" value="80">
+<span id="label">80px</span>
+<div id="box" style="--size: 80px"></div>
+```
+
+```js
+const size = document.getElementById("size");
+size.addEventListener("input", () => {
+  document.getElementById("box").style.width = size.value + "px";
+});
+```
+
+```js
+const size = document.getElementById("size");
+const box = document.getElementById("box");
+size.addEventListener("input", () => {
+  const value = size.value + "px";
+  box.style.setProperty("--size", value);
+  document.getElementById("label").textContent = value;
+});
+```
+
+```js
+const size = document.getElementById("size");
+const box = document.getElementById("box");
+const out = [];
+for (const v of ["120", "45"]) {
+  size.value = v;
+  size.dispatchEvent(new Event("input"));
+  out.push([box.style.getPropertyValue("--size"), document.getElementById("label").textContent]);
+}
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A paragraph is coloured by a stylesheet. What does `p.style.color` return?", ["The stylesheet colour", "An empty string", "rgb(0, 0, 0)", "undefined"], 1, "style only holds inline styles; use getComputedStyle for the real value."],
+  ["Why switch classes instead of setting many inline styles?", ["Inline styles don't work", "The look stays in CSS and the code only decides the state", "Classes are faster to type", "Inline styles can't be removed"], 1, "It keeps design and logic apart and easy to change."],
+  ["Which properties are cheapest to animate?", ["width and height", "top and left", "transform and opacity", "margin and padding"], 2, "They don't force layout, so the browser can animate them smoothly."],
+  ["Why base an animation on elapsed time rather than counting frames?", ["Frames are not numbered", "It finishes on time whatever the frame rate", "requestAnimationFrame has no timestamp", "It uses less memory"], 1, "A 120 Hz screen gives twice as many frames as a 60 Hz one."],
+  ["How can JavaScript tell that the user asked for less motion?", ["navigator.motion", "matchMedia(\"(prefers-reduced-motion: reduce)\").matches", "screen.reduced", "It can't"], 1, "matchMedia also has a change event if the setting changes."],
+]} />
+
+## Exercises
+
+### 1. Theme switcher that remembers
+Build a light, dark and system theme switcher with three buttons. Store the choice in `localStorage` (station O7), apply it before the page is drawn so there's no flash, and follow the system setting with `matchMedia` when "system" is chosen.
+
+### 2. Progress ring
+Draw a circular progress ring with an SVG circle and animate `stroke-dashoffset` from 0% to a chosen percentage with `requestAnimationFrame` and an easing function. Show the number in the middle counting up in step.
+
+### 3. Animate a list change
+When an item is removed from a list, fade it out and shrink it with `element.animate`, and only remove it from the DOM when `anim.finished` resolves. Skip the animation when reduced motion is on.

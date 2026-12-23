@@ -1,0 +1,394 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Accessibility with JavaScript"
+track: d
+module: d10
+meta: "about 55 minutes · semantic elements first · focus management · keyboard support · ARIA roles and states · live regions · accessible dialogs and menus · testing with a screen reader · 6 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Millions of people use the web with a keyboard, a screen reader, voice control or a magnifier. Plain HTML is accessible out of the box; it's usually JavaScript that breaks it, with clickable divs, focus that vanishes and updates nobody hears. This station shows you how to build interactive widgets that everyone can use, ending with an accessible tab panel and dialog."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d10-dialog" wide caption="An accessible dialog: focus moves into it when it opens, stays inside while it's open, Escape closes it, and focus goes back to the button that opened it. The native dialog element does most of this for you." />
+
+## Who you're building for
+
+Accessibility (often shortened to **a11y**: "a", eleven letters, "y") means people with different abilities and situations can all use your site:
+
+- **Keyboard users**: people who can't use a mouse, power users, people with a broken trackpad. They move with `Tab`, `Shift` + `Tab`, `Enter`, `Space` and the arrow keys.
+- **Screen reader users**: blind and low-vision people hear the page read aloud by software such as NVDA, JAWS, VoiceOver or TalkBack, which announces each element's **role** (button, link, heading), **name** ("Save") and **state** (pressed, expanded, checked).
+- **Others**: people who zoom to 200%, use voice control, need high contrast, are sensitive to motion (station O6) or are on a slow phone in bright sun.
+
+The browser builds an **accessibility tree** from your DOM: a simplified version listing each element's role, name and state. Assistive technology reads that tree. Your job is to make sure it tells the truth.
+
+## Semantic elements first
+
+The single most important rule: **use the right HTML element**. A `<button>` is focusable, works with `Enter` and `Space`, and is announced as a button, all for free. A `<div>` with a click listener does none of that.
+
+<Dom title="A real button and a fake one" height="140">
+
+```html
+<button id="real">Real button</button>
+<div id="fake" style="display:inline-block;padding:2px 8px;border:1px solid #999;cursor:pointer">Fake button</div>
+<p>Press Tab to move between them, then Enter or Space.</p>
+```
+
+```js
+for (const el of document.querySelectorAll("#real, #fake")) {
+  el.addEventListener("click", () => console.log("clicked", el.id));
+}
+console.log("real focusable?", document.getElementById("real").tabIndex === 0);
+console.log("fake focusable?", document.getElementById("fake").tabIndex === 0);
+```
+
+</Dom>
+
+The fake button can't be reached with `Tab` and ignores the keyboard. Making a div behave like a button needs `role="button"`, `tabindex="0"`, key handlers for `Enter` and `Space`, and disabled handling, which is a lot of work to get back what `<button>` gives you for free. Similarly: links that go somewhere are `<a href>`, actions are `<button>`, headings are `<h1>` to `<h6>` in order, lists are `<ul>`/`<ol>`, and every form field has a `<label>`.
+
+Every image needs `alt` text describing it (or `alt=""` if it's purely decorative), and every button needs a name. An icon-only button gets one with `aria-label`:
+
+```html
+<button aria-label="Close"><svg aria-hidden="true">…</svg></button>
+```
+
+## Keyboard support and focus
+
+Everything you can do with a mouse must be possible with a keyboard, and the user must always be able to **see where the focus is**. Never remove focus outlines without a replacement; `:focus-visible` lets you style them so they only show for keyboard users.
+
+JavaScript often needs to **move focus** on purpose:
+
+- After opening a dialog or menu, move focus into it.
+- After closing it, move focus back to the control that opened it.
+- After deleting an item, move focus to the next item (otherwise it falls back to the top of the page).
+- After a single-page app changes "page", move focus to the new main heading.
+
+`element.focus()` does it. Elements that aren't normally focusable (a heading, a container) can receive focus from code if you give them `tabindex="-1"`, without adding them to the Tab order. Avoid positive `tabindex` values: they scramble the order.
+
+<Dom title="Keeping focus in a sensible place" parts="html css js" height="210">
+
+```html
+<ul id="list">
+  <li>Milk <button>Delete</button></li>
+  <li>Bread <button>Delete</button></li>
+  <li>Eggs <button>Delete</button></li>
+</ul>
+<p id="empty" tabindex="-1" hidden>The list is empty.</p>
+```
+
+```css
+button:focus-visible { outline: 3px solid #f90; outline-offset: 2px; }
+```
+
+```js
+const list = document.getElementById("list");
+list.addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const li = btn.closest("li");
+  const next = li.nextElementSibling ?? li.previousElementSibling;
+  li.remove();
+  if (next) {
+    next.querySelector("button").focus();       // don't drop focus to the top of the page
+  } else {
+    const empty = document.getElementById("empty");
+    empty.hidden = false;
+    empty.focus();
+  }
+  console.log("focus is now on:", document.activeElement.textContent.trim());
+});
+```
+
+</Dom>
+
+## ARIA: roles, states and properties
+
+**ARIA** (Accessible Rich Internet Applications) is a set of attributes that change what the accessibility tree says. It adds no behaviour: it only describes. Use it for widgets HTML doesn't have, and keep its states in step with reality from JavaScript.
+
+- **Roles** say what something is: `role="tablist"`, `"tab"`, `"tabpanel"`, `"menu"`, `"alert"`, `"switch"`.
+- **States** change as the user interacts: `aria-expanded`, `aria-selected`, `aria-pressed`, `aria-checked`, `aria-disabled`, `aria-current`.
+- **Properties** describe relationships: `aria-controls` (this controls that), `aria-labelledby` (my name is that element's text), `aria-describedby` (extra description), `aria-hidden="true"` (hide from assistive tech).
+
+The first rule of ARIA is: **don't use ARIA if a native element does the job**. A wrong role is worse than none, because it promises behaviour that isn't there. A disclosure button that shows and hides a section is a good first example:
+
+<Dom title="A disclosure button" parts="html css js" height="170">
+
+```html
+<button id="more" aria-expanded="false" aria-controls="details">Show delivery details</button>
+<div id="details" hidden>
+  <p>Orders arrive in 2 to 4 working days. Returns are free for 30 days.</p>
+</div>
+```
+
+```css
+#more::before { content: "▸ "; }
+#more[aria-expanded="true"]::before { content: "▾ "; }
+```
+
+```js
+const btn = document.getElementById("more");
+const details = document.getElementById("details");
+btn.addEventListener("click", () => {
+  const open = btn.getAttribute("aria-expanded") === "true";
+  btn.setAttribute("aria-expanded", String(!open));
+  details.hidden = open;
+  console.log("expanded:", !open);
+});
+```
+
+</Dom>
+
+Notice the CSS styles the arrow from the ARIA state. Styling from ARIA attributes keeps the look and the announced state from ever disagreeing. (HTML's `<details>` and `<summary>` give you this whole widget with no JavaScript.)
+
+### An accessible tab panel
+
+Tabs have no native element, so here ARIA earns its keep. The pattern, from the WAI-ARIA Authoring Practices: a `tablist` containing `tab`s, each controlling a `tabpanel`. Only the selected tab is in the Tab order (`tabindex="0"`; the others get `-1`), and the arrow keys move between tabs. This is called a **roving tabindex**.
+
+<Dom title="Tabs with keyboard support" parts="html css js" height="210">
+
+```html
+<div role="tablist" aria-label="Recipe">
+  <button role="tab" id="t1" aria-controls="p1" aria-selected="true">Ingredients</button>
+  <button role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1">Method</button>
+  <button role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1">Tips</button>
+</div>
+<div role="tabpanel" id="p1" aria-labelledby="t1">Flour, eggs, milk, a pinch of salt.</div>
+<div role="tabpanel" id="p2" aria-labelledby="t2" hidden>Whisk, rest for 20 minutes, fry thinly.</div>
+<div role="tabpanel" id="p3" aria-labelledby="t3" hidden>The first pancake is always for the cook.</div>
+```
+
+```css
+[role="tablist"] { display: flex; gap: 4px; border-bottom: 2px solid #ccd; }
+[role="tab"] { border: 0; background: none; padding: 6px 12px; border-bottom: 3px solid transparent; }
+[role="tab"][aria-selected="true"] { border-bottom-color: #2f6fde; font-weight: bold; }
+[role="tabpanel"] { padding: 12px 4px; }
+```
+
+```js
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+
+function select(tab) {
+  for (const t of tabs) {
+    const on = t === tab;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+  }
+  tab.focus();
+}
+
+document.querySelector('[role="tablist"]').addEventListener("keydown", (e) => {
+  const i = tabs.indexOf(document.activeElement);
+  const moves = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 };
+  if (!(e.key in moves)) return;
+  e.preventDefault();
+  select(tabs[(moves[e.key] + tabs.length) % tabs.length]);
+});
+tabs.forEach((t) => t.addEventListener("click", () => select(t)));
+```
+
+</Dom>
+
+## Live regions: announcing changes
+
+When content changes somewhere the user isn't looking ("Saved", "3 results found", "Item added to cart"), a sighted user may notice but a screen reader user won't, because focus didn't move. A **live region** fixes that: text that changes inside an element with `aria-live="polite"` (or `role="status"`) is announced when the user is idle. `aria-live="assertive"` (or `role="alert"`) interrupts, so keep it for urgent errors.
+
+<Dom title="A status message" height="130">
+
+```html
+<button id="add">Add to cart</button>
+<p role="status" id="status"></p>
+```
+
+```js
+let count = 0;
+const status = document.getElementById("status");
+document.getElementById("add").addEventListener("click", () => {
+  count++;
+  // the region must already be in the page; change its text to trigger the announcement
+  status.textContent = `Added. Your cart has ${count} ${count === 1 ? "item" : "items"}.`;
+  console.log("announced:", status.textContent);
+});
+```
+
+</Dom>
+
+The live region must exist in the page **before** the change; adding a new element that already contains the text often isn't announced.
+
+## Dialogs and menus
+
+A modal dialog must move focus inside when it opens, keep `Tab` from wandering behind it, close with `Escape`, make the page behind it inert, and return focus afterwards. The native **`<dialog>`** element with `showModal()` does all of that:
+
+<Dom title="A native modal dialog" parts="html css js" height="230" nocheck>
+
+```html
+<button id="open">Delete account…</button>
+<dialog id="confirm" aria-labelledby="dlg-title">
+  <h3 id="dlg-title">Delete your account?</h3>
+  <p>This can't be undone.</p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="delete">Delete</button>
+  </form>
+</dialog>
+```
+
+```css
+dialog { border: 0; border-radius: 10px; padding: 16px 20px; box-shadow: 0 10px 40px #0004; }
+dialog::backdrop { background: #0006; }
+```
+
+```js
+const dialog = document.getElementById("confirm");
+document.getElementById("open").addEventListener("click", () => dialog.showModal());
+dialog.addEventListener("close", () => {
+  console.log("dialog closed with:", dialog.returnValue || "Escape");
+  // focus returns to the Open button automatically
+});
+```
+
+</Dom>
+
+`<form method="dialog">` closes the dialog when a button is pressed and sets `returnValue` to that button's `value`; `Escape` closes it too. For menus, the newer `popover` attribute gives light-dismiss pop-ups (click outside to close) without JavaScript.
+
+## Testing
+
+- **Unplug your mouse.** Can you reach and use everything with `Tab`, `Enter`, `Space`, arrows and `Escape`? Can you always see the focus?
+- **Use a screen reader** for ten minutes: VoiceOver is built into Macs and iPhones (`Cmd` + `F5`), Narrator into Windows, TalkBack into Android, and NVDA is free for Windows.
+- **Run an automated checker** such as Lighthouse or axe in the browser's developer tools. It catches missing labels, poor contrast and wrong ARIA, though only around a third of real problems.
+- **Zoom to 200%** and check nothing is cut off or overlapping.
+
+<Callout kind="note" title="It's also the law">
+Many countries require accessible websites for public bodies and, increasingly, businesses (for example the European Accessibility Act). The standard everyone refers to is WCAG 2.2, level AA.
+</Callout>
+
+## Challenges
+
+<DomCh ask="Make the `#mute` toggle button announce its state with `aria-pressed`: each click flips it between `false` and `true` and sets its text to `Muted` when pressed and `Sound on` when not.">
+
+```html
+<button id="mute" aria-pressed="false">Sound on</button>
+```
+
+```js
+const mute = document.getElementById("mute");
+mute.addEventListener("click", () => {
+  mute.textContent = mute.textContent === "Muted" ? "Sound on" : "Muted";
+});
+```
+
+```js
+const mute = document.getElementById("mute");
+mute.addEventListener("click", () => {
+  const pressed = mute.getAttribute("aria-pressed") !== "true";
+  mute.setAttribute("aria-pressed", String(pressed));
+  mute.textContent = pressed ? "Muted" : "Sound on";
+});
+```
+
+```js
+const mute = document.getElementById("mute");
+const seen = [];
+for (let i = 0; i < 3; i++) { mute.click(); seen.push([mute.getAttribute("aria-pressed"), mute.textContent]); }
+return seen;
+```
+
+</DomCh>
+
+<JsCh ask="Write `nextTab(index, key, count)` for a roving tabindex: `ArrowRight` and `ArrowDown` move to the next tab, `ArrowLeft` and `ArrowUp` to the previous one, both wrapping around; `Home` goes to the first and `End` to the last. Any other key returns `index` unchanged.">
+
+```js
+function nextTab(index, key, count) {
+  if (key === "ArrowRight") return index + 1;
+  if (key === "ArrowLeft") return index - 1;
+  return index;
+}
+```
+
+```js
+function nextTab(index, key, count) {
+  switch (key) {
+    case "ArrowRight": case "ArrowDown": return (index + 1) % count;
+    case "ArrowLeft": case "ArrowUp": return (index - 1 + count) % count;
+    case "Home": return 0;
+    case "End": return count - 1;
+    default: return index;
+  }
+}
+```
+
+```js
+return [nextTab(0, "ArrowRight", 3), nextTab(2, "ArrowRight", 3), nextTab(0, "ArrowLeft", 3), nextTab(1, "End", 4), nextTab(3, "Home", 4), nextTab(1, "ArrowUp", 4), nextTab(1, "a", 4)];
+```
+
+</JsCh>
+
+<DomCh ask="When a search runs (the check clicks `#go`), fill `#results` with the matches and put a message in the live region `#status`: `3 results for “an”` (use the count and the curly quotes shown), or `No results for “zz”` when nothing matches. Also give the results list `aria-busy` set to `false` when done.">
+
+```html
+<input id="q" value="an"> <button id="go">Search</button>
+<p role="status" id="status"></p>
+<ul id="results" aria-busy="true"></ul>
+```
+
+```js
+const fruits = ["Banana", "Mango", "Orange", "Apple", "Kiwi"];
+document.getElementById("go").addEventListener("click", () => {
+  const q = document.getElementById("q").value.toLowerCase();
+  const hits = fruits.filter((f) => f.toLowerCase().includes(q));
+  document.getElementById("results").replaceChildren(...hits.map((h) => Object.assign(document.createElement("li"), { textContent: h })));
+});
+```
+
+```js
+const fruits = ["Banana", "Mango", "Orange", "Apple", "Kiwi"];
+document.getElementById("go").addEventListener("click", () => {
+  const q = document.getElementById("q").value.toLowerCase();
+  const hits = fruits.filter((f) => f.toLowerCase().includes(q));
+  const results = document.getElementById("results");
+  results.replaceChildren(...hits.map((h) => Object.assign(document.createElement("li"), { textContent: h })));
+  results.setAttribute("aria-busy", "false");
+  document.getElementById("status").textContent = hits.length
+    ? `${hits.length} result${hits.length === 1 ? "" : "s"} for “${q}”`
+    : `No results for “${q}”`;
+});
+```
+
+```js
+const q = document.getElementById("q"), go = document.getElementById("go");
+const out = [];
+for (const v of ["an", "zz", "kiwi"]) {
+  q.value = v; go.click();
+  out.push([document.getElementById("status").textContent, document.getElementById("results").getAttribute("aria-busy")]);
+}
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What's the best way to make a clickable control accessible?", ["A div with a click listener", "A div with role=button", "A real button element", "A span with tabindex"], 2, "button is focusable, keyboard-operable and announced correctly for free."],
+  ["What does ARIA add to an element?", ["Keyboard behaviour", "Styling", "Information in the accessibility tree only", "Event listeners"], 2, "ARIA only describes; you must add the behaviour yourself."],
+  ["A dialog closes. Where should focus go?", ["To the top of the page", "Nowhere", "Back to the control that opened it", "To the first link"], 2, "Otherwise keyboard users lose their place."],
+  ["How do you make a status message like 'Saved' heard by screen reader users?", ["alert()", "Change the text of an existing role=status or aria-live region", "Make it bold", "Use console.log"], 1, "Live regions are announced without moving focus."],
+  ["In a roving tabindex tab list, which tab has tabindex 0?", ["All of them", "The first one always", "Only the selected one", "None"], 2, "Tab reaches the selected tab; arrows move between tabs."],
+]} />
+
+## Exercises
+
+### 1. Audit a page
+Take a page you've built earlier on this line. Unplug the mouse and use it with the keyboard only, run Lighthouse's accessibility audit, and turn on your system's screen reader. Fix three problems you find and write down what each one was.
+
+### 2. Accessible menu button
+Build a menu button: a button with `aria-haspopup` and `aria-expanded` that opens a list of actions. Arrow keys move between items, `Enter` runs one, `Escape` closes the menu and returns focus to the button, and clicking outside closes it.
+
+### 3. Accessible accordion
+Build an accordion of five questions and answers where each heading contains a button with `aria-expanded` and `aria-controls`. Add an "Expand all" button, and make sure the page still makes sense if JavaScript fails to load.

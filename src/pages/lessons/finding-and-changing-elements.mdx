@@ -1,0 +1,337 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Finding and changing elements"
+track: d
+module: d2
+meta: "about 45 minutes · querySelector and querySelectorAll · textContent versus innerHTML · attributes and dataset · classList · walking the tree · live and static lists · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Almost every piece of browser JavaScript starts the same way: find an element, then change it. This station teaches the tools for both. You'll select elements with CSS selectors, change their text, attributes and classes, move around the tree, and build a page that numbers its own headings."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d2-tree" wide caption="Every element is a node with a parent, children and siblings. <b>querySelector</b> searches the tree with a CSS selector; properties such as <b>parentElement</b>, <b>children</b> and <b>nextElementSibling</b> step from one node to its neighbours." />
+
+## Finding elements with selectors
+
+The two methods you'll use most take a **CSS selector**, the same kind of pattern you write in a stylesheet:
+
+- `document.querySelector(selector)` returns the **first** matching element, or `null`.
+- `document.querySelectorAll(selector)` returns **all** matches as a `NodeList` (empty if none).
+
+Any selector works: `"h1"`, `"#cart"`, `".price"`, `"nav a"`, `"input[type=email]"`, `"li:nth-child(2)"`, `"ul > li.done"`.
+
+<Dom title="Selecting with CSS" height="190">
+
+```html
+<h1 id="title">Fruit stall</h1>
+<ul class="stock">
+  <li class="fruit" data-price="0.5">Apple</li>
+  <li class="fruit sold-out" data-price="0.3">Banana</li>
+  <li class="fruit" data-price="2">Mango</li>
+</ul>
+<p class="note">Prices in euros.</p>
+```
+
+```js
+console.log(document.querySelector("#title").textContent);
+console.log(document.querySelector(".fruit").textContent); // the first one only
+
+const all = document.querySelectorAll(".fruit");
+console.log(all.length, "fruits");
+all.forEach((li) => console.log("-", li.textContent));
+
+console.log("sold out:", document.querySelector(".sold-out").textContent);
+console.log("second item:", document.querySelector("li:nth-child(2)").textContent);
+console.log("nothing:", document.querySelector(".missing"));
+```
+
+</Dom>
+
+You can also search **inside** an element: `list.querySelector("li")` only looks among that list's descendants. That's handy when a page has several similar widgets.
+
+Older methods you'll meet in other code are `getElementById("title")` (no `#`), `getElementsByClassName("fruit")` and `getElementsByTagName("li")`. `getElementById` is still fine and slightly faster; the other two return **live** lists, explained below.
+
+<Callout kind="tip" title="Always check for null">
+If a selector might match nothing, check before using the result, or use optional chaining: `document.querySelector(".banner")?.remove()`. Otherwise you get `Cannot read properties of null`.
+</Callout>
+
+## Changing text: textContent versus innerHTML
+
+- **`textContent`** reads or sets an element's plain text. Anything you set is shown as text, even if it looks like HTML.
+- **`innerHTML`** reads or sets the HTML inside an element. A string you set is **parsed as HTML**, so tags become elements.
+- `innerText` is like `textContent` but respects CSS (hidden text is left out) and is slower; prefer `textContent`.
+
+<Dom title="Text versus HTML" height="150">
+
+```html
+<p id="a">First</p>
+<p id="b">Second</p>
+<p id="c">Third <em>with emphasis</em></p>
+```
+
+```js
+const a = document.getElementById("a");
+const b = document.getElementById("b");
+a.textContent = "Set with textContent: <strong>not bold</strong>";
+b.innerHTML = "Set with innerHTML: <strong>bold</strong>";
+
+const c = document.getElementById("c");
+console.log("textContent:", c.textContent);
+console.log("innerHTML:", c.innerHTML);
+```
+
+</Dom>
+
+<Callout kind="warn" title="Never put user text into innerHTML">
+If a value came from a user, a URL or a server, set it with `textContent`. Putting it into `innerHTML` lets anyone inject HTML, including `<img src=x onerror=...>` that runs their script on your page. This attack is called cross-site scripting (XSS); station O3 and station P7 come back to it.
+</Callout>
+
+## Attributes and data
+
+HTML attributes such as `href`, `src`, `alt`, `disabled` and `value` are mostly mirrored as **properties** on the element object, so `link.href` and `img.alt` just work. For any attribute, including your own, use the attribute methods:
+
+- `el.getAttribute("name")`, `el.setAttribute("name", value)`, `el.removeAttribute("name")`, `el.hasAttribute("name")`.
+
+Custom data belongs in **`data-*` attributes**, which appear on the `dataset` object with the name turned into camelCase: `data-price` becomes `dataset.price`, `data-user-id` becomes `dataset.userId`. Values are always strings.
+
+<Dom title="Attributes and dataset" height="150">
+
+```html
+<a id="link" href="/help">Help</a>
+<button id="buy" data-product-id="42" data-price="9.99">Buy</button>
+<input id="name" value="Ada">
+```
+
+```js
+const link = document.getElementById("link");
+console.log("attribute:", link.getAttribute("href"));
+console.log("property:", link.href); // the full, resolved address
+
+const buy = document.getElementById("buy");
+console.log(buy.dataset.productId, typeof buy.dataset.price);
+buy.dataset.inCart = "yes"; // adds data-in-cart="yes"
+console.log(buy.outerHTML);
+
+buy.disabled = true; // boolean attributes are boolean properties
+console.log("disabled?", buy.hasAttribute("disabled"));
+
+const name = document.getElementById("name");
+name.value = "Grace";               // what the box shows now
+console.log(name.value, "/", name.getAttribute("value")); // the attribute keeps the original
+```
+
+</Dom>
+
+The last line is a subtle point: for form fields, the `value` **attribute** is only the starting value. The `value` **property** is what's in the box right now.
+
+## Classes: classList
+
+Changing how something looks is best done by switching CSS classes, not by setting styles one by one. `el.classList` has `add`, `remove`, `toggle`, `contains` and `replace`:
+
+<Dom title="Switching classes" parts="html css js" height="160">
+
+```html
+<p class="msg">Click the buttons.</p>
+<button id="warn">Warn</button>
+<button id="hide">Hide / show</button>
+```
+
+```css
+.msg { padding: 8px 12px; border-radius: 6px; background: #eef; }
+.msg.warning { background: #ffe2b8; font-weight: bold; }
+.hidden { display: none; }
+```
+
+```js
+const msg = document.querySelector(".msg");
+document.getElementById("warn").addEventListener("click", () => {
+  msg.classList.add("warning");
+  msg.textContent = "Careful now!";
+  console.log(msg.className);
+});
+document.getElementById("hide").addEventListener("click", () => {
+  const nowHidden = msg.classList.toggle("hidden");
+  console.log("hidden?", nowHidden, "contains:", msg.classList.contains("hidden"));
+});
+```
+
+</Dom>
+
+`toggle` returns `true` if it added the class. You can force it with a second argument: `el.classList.toggle("active", isActive)`.
+
+## Walking the tree
+
+From any element you can step to its neighbours:
+
+| Property | Gives |
+| --- | --- |
+| `parentElement` | the parent element |
+| `children` | the child elements (no text nodes) |
+| `firstElementChild`, `lastElementChild` | first and last child element |
+| `nextElementSibling`, `previousElementSibling` | the next and previous element at the same level |
+| `closest(selector)` | the nearest ancestor (or the element itself) that matches |
+| `matches(selector)` | whether this element matches |
+
+The versions without `Element` in their names (`childNodes`, `firstChild`, `nextSibling`) include text nodes, which are usually just whitespace between tags. `closest` is the star: you'll use it constantly with events in station O4.
+
+<Dom title="Moving around" height="170">
+
+```html
+<article class="card" id="card-1">
+  <h3>Plant care</h3>
+  <p>Water weekly.</p>
+  <button class="more">More</button>
+</article>
+```
+
+```js
+const btn = document.querySelector(".more");
+const card = btn.closest(".card");
+console.log("closest card:", card.id);
+console.log("first child:", card.firstElementChild.textContent);
+console.log("button's previous sibling:", btn.previousElementSibling.textContent);
+console.log("children:", [...card.children].map((c) => c.nodeName).join(", "));
+console.log("childNodes includes text nodes:", card.childNodes.length);
+console.log("is a card?", card.matches("article.card"));
+```
+
+</Dom>
+
+## Live and static lists
+
+`querySelectorAll` returns a **static** `NodeList`: a snapshot taken at that moment. `getElementsByClassName` and `children` return a **live** `HTMLCollection` that updates itself as the document changes. Live lists can surprise you: removing items while looping over one skips elements. When in doubt, use `querySelectorAll`, or turn any list into a real array with `[...list]` or `Array.from(list)` to get `map`, `filter` and the other array methods.
+
+```js
+const live = document.getElementsByClassName("todo");
+const snap = document.querySelectorAll(".todo");
+// remove the class from every item...
+for (const el of [...live]) el.classList.remove("todo");
+console.log(live.length); // 0: the live list emptied itself
+console.log(snap.length); // unchanged: a snapshot
+```
+
+## Challenges
+
+<DomCh ask="Number every `h2` inside `#doc`: change each heading's text to its number, a full stop, a space and its old text, so the first becomes `1. Getting started`.">
+
+```html
+<div id="doc">
+  <h2>Getting started</h2><p>…</p>
+  <h2>Installing</h2><p>…</p>
+  <h2>Your first project</h2><p>…</p>
+</div>
+```
+
+```js
+const first = document.querySelector("#doc h2");
+first.textContent = "1. " + first.textContent;
+```
+
+```js
+document.querySelectorAll("#doc h2").forEach((h, i) => {
+  h.textContent = `${i + 1}. ${h.textContent}`;
+});
+```
+
+```js
+return [...document.querySelectorAll("#doc h2")].map((h) => h.textContent);
+```
+
+</DomCh>
+
+<DomCh ask="Add the class `cheap` to every product whose `data-price` is under 5, and set the `#total` span to the sum of all prices, written with two decimals.">
+
+```html
+<ul>
+  <li class="product" data-price="3.5">Pen set</li>
+  <li class="product" data-price="12">Notebook</li>
+  <li class="product" data-price="4.25">Eraser pack</li>
+  <li class="product" data-price="7">Ruler</li>
+</ul>
+<p>Total: <span id="total"></span></p>
+```
+
+```js
+for (const li of document.querySelectorAll(".product")) {
+  li.classList.add("cheap");
+}
+```
+
+```js
+let sum = 0;
+for (const li of document.querySelectorAll(".product")) {
+  const price = Number(li.dataset.price);
+  sum += price;
+  if (price < 5) li.classList.add("cheap");
+}
+document.getElementById("total").textContent = sum.toFixed(2);
+```
+
+```js
+return {
+  cheap: [...document.querySelectorAll(".cheap")].map((li) => li.textContent),
+  total: document.getElementById("total").textContent,
+};
+```
+
+</DomCh>
+
+<DomCh ask="Every link inside `#links` that points to another site (its `href` starts with `http`) should open in a new tab safely: give it `target` set to `_blank` and `rel` set to `noopener`. Leave other links alone.">
+
+```html
+<p id="links">
+  <a href="/about">About</a>
+  <a href="https://example.com">Example</a>
+  <a href="#top">Top</a>
+  <a href="http://old.example.org">Old site</a>
+</p>
+```
+
+```js
+for (const a of document.querySelectorAll("#links a")) {
+  a.target = "_blank";
+}
+```
+
+```js
+for (const a of document.querySelectorAll("#links a")) {
+  if (a.getAttribute("href").startsWith("http")) {
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener");
+  }
+}
+```
+
+```js
+return [...document.querySelectorAll("#links a")].map((a) => [a.textContent, a.getAttribute("target"), a.getAttribute("rel")]);
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `querySelector` return when nothing matches?", ["An empty list", "undefined", "null", "It throws an error"], 2, "That's why code that assumes a match fails with 'Cannot read properties of null'."],
+  ["You want to show a user's comment on the page. Which is safe?", ["el.innerHTML = comment", "el.textContent = comment", "Both are safe", "document.write(comment)"], 1, "textContent never parses HTML, so injected tags are shown as text."],
+  ["How do you read `data-user-id` from an element?", ["el.dataset.user-id", "el.dataset.userId", "el.data.userId", "el.userId"], 1, "Dashes become camelCase on dataset."],
+  ["What does `el.closest(\".card\")` do?", ["Finds the nearest .card below el", "Finds el itself or its nearest ancestor that is a .card", "Finds the next sibling .card", "Counts the cards"], 1, "closest searches upwards, starting with the element itself."],
+  ["Which list updates itself when the document changes?", ["querySelectorAll's NodeList", "getElementsByClassName's HTMLCollection", "An array from Array.from", "None of them"], 1, "HTMLCollections are live; querySelectorAll gives a snapshot."],
+]} />
+
+## Exercises
+
+### 1. Table of contents
+On a page with several `h2` and `h3` headings, give each heading an `id` if it doesn't have one, then build a nested list of links at the top that jump to each section. (You'll need `createElement` from station O3, or build an HTML string carefully with `textContent`-safe text.)
+
+### 2. Highlight search
+Add a search box above a list. When its text changes, give the class `match` to every item whose text contains the search (ignoring case) and `hidden` to the others. Show how many matched.
+
+### 3. Inspect any element
+Write `describe(el)` that returns a string like `button#buy.primary.large [data-price=9.99]` from an element's tag, id, classes and data attributes. Try it on elements of a real site from the browser's console.

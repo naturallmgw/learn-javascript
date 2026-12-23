@@ -1,0 +1,374 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Events"
+track: d
+module: d4
+meta: "about 50 minutes · addEventListener · the event object · click, input, key and pointer events · bubbling and capturing · event delegation · preventDefault and stopPropagation · removing listeners · custom events · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A page comes alive when it reacts: a click, a key press, a finger dragging across the screen. The browser reports each of these as an event, and your code listens for the ones it cares about. In this station you'll learn how events travel through the page, how one listener can handle a whole list, and how to stop the browser's own behaviour when you need to."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d4-bubbling" wide caption="An event travels in three phases: down from the window to the target (<b>capturing</b>), at the target itself, and back up through every ancestor (<b>bubbling</b>). Because it bubbles, one listener on a parent can hear events from all of its children." />
+
+## Listening for events
+
+`element.addEventListener(type, handler)` runs `handler` every time an event of that type happens on that element. The handler receives an **event object** describing what happened:
+
+<Dom title="Your first listeners" height="150">
+
+```html
+<button id="hello">Say hello</button>
+<input id="name" placeholder="Type your name">
+<p id="out"></p>
+```
+
+```js
+const out = document.getElementById("out");
+
+document.getElementById("hello").addEventListener("click", (event) => {
+  console.log("clicked!", event.type, "on", event.target.id);
+  out.textContent = "Hello!";
+});
+
+document.getElementById("name").addEventListener("input", (event) => {
+  out.textContent = `Hello, ${event.target.value || "stranger"}!`;
+});
+```
+
+</Dom>
+
+You can add as many listeners as you like to one element, and they run in the order they were added. You'll also see the older style `button.onclick = handler`. It works, but there's only one `onclick` slot, so a second assignment replaces the first. Inline HTML attributes such as `<button onclick="...">` mix code into markup and are best avoided.
+
+### The event object
+
+Useful properties of every event:
+
+- `event.type`: the event's name, such as `"click"`.
+- `event.target`: the element where the event happened (the innermost one).
+- `event.currentTarget`: the element whose listener is running now.
+- `event.timeStamp`: when it happened.
+
+Mouse and pointer events add `clientX` and `clientY` (position in the viewport), `button`, and modifier keys `shiftKey`, `ctrlKey`, `altKey`, `metaKey`. Keyboard events add `key` (the character or name, such as `"a"` or `"Enter"`) and `code` (the physical key, such as `"KeyA"`).
+
+## Common events
+
+| Category | Events |
+| --- | --- |
+| Mouse and touch | `click`, `dblclick`, `contextmenu`, `pointerdown`, `pointermove`, `pointerup`, `pointerenter`, `pointerleave` |
+| Keyboard | `keydown`, `keyup` |
+| Forms | `input` (every change), `change` (when committed), `submit`, `focus`, `blur`, `focusin`, `focusout` |
+| Page | `DOMContentLoaded`, `load`, `scroll`, `resize`, `visibilitychange` |
+
+**Pointer events** cover mouse, pen and touch with one set of names, so prefer them over the separate `mouse*` and `touch*` events.
+
+<Dom title="Keys and pointer position" parts="html css js" height="200">
+
+```html
+<div id="pad">Move or click in here, then press keys</div>
+<p id="info">…</p>
+```
+
+```css
+#pad { height: 110px; border: 2px dashed #99a; border-radius: 8px; display: grid; place-items: center; user-select: none; }
+#pad:focus { outline: 3px solid #4a7; }
+```
+
+```js
+const pad = document.getElementById("pad");
+const info = document.getElementById("info");
+pad.tabIndex = 0; // make the div focusable so it gets key events
+
+pad.addEventListener("pointermove", (e) => {
+  const box = pad.getBoundingClientRect();
+  info.textContent = `x: ${Math.round(e.clientX - box.left)}, y: ${Math.round(e.clientY - box.top)}`;
+});
+pad.addEventListener("pointerdown", (e) => {
+  pad.focus();
+  console.log("pointer down, type:", e.pointerType, "shift held:", e.shiftKey);
+});
+pad.addEventListener("keydown", (e) => {
+  console.log("key:", JSON.stringify(e.key), "code:", e.code);
+  if (e.key === "Enter") pad.textContent = "You pressed Enter!";
+});
+```
+
+</Dom>
+
+## Bubbling and capturing
+
+When you click a button inside a list item inside a list, you click all three. The browser handles this by sending the event on a journey:
+
+1. **Capturing**: from `window` down through each ancestor to the target.
+2. **Target**: at the element that was actually clicked.
+3. **Bubbling**: back up through each ancestor to `window`.
+
+Listeners normally run during bubbling, innermost first. Pass `{ capture: true }` to run during the capturing phase instead. Most events bubble; a few, such as `focus`, `blur`, `mouseenter` and `load` on elements, don't (`focusin` and `focusout` are bubbling versions of focus and blur).
+
+<Dom title="Watch an event bubble" parts="html css js" height="170">
+
+```html
+<div id="outer">outer
+  <div id="middle">middle
+    <button id="inner">click me</button>
+  </div>
+</div>
+```
+
+```css
+div { padding: 10px 14px; border: 2px solid #aab; border-radius: 8px; margin: 4px; }
+```
+
+```js
+for (const id of ["outer", "middle", "inner"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("click", (e) => {
+    console.log(`bubble: ${id} (target is ${e.target.id})`);
+  });
+  el.addEventListener("click", () => console.log(`capture: ${id}`), { capture: true });
+}
+```
+
+</Dom>
+
+Click the button and read the console: captures go down, bubbles come up. Click the middle box instead and the button's listeners don't run at all.
+
+## Event delegation
+
+Because events bubble, you don't need a listener on every item. Put **one listener on the container**, and inside it work out which item was hit with `event.target.closest(...)`. This is called **event delegation**, and it has two big advantages: it uses one listener instead of hundreds, and it works for items added **later**, which wouldn't have had their own listeners.
+
+<Dom title="A to-do list with one listener" parts="html css js" height="230">
+
+```html
+<form id="add"><input id="text" placeholder="New task" required> <button>Add</button></form>
+<ul id="list">
+  <li><span>Water the plants</span> <button class="del">✕</button></li>
+</ul>
+```
+
+```css
+#list { padding-left: 18px; }
+li { margin: 4px 0; cursor: pointer; }
+li.done span { text-decoration: line-through; opacity: .6; }
+.del { margin-left: 6px; }
+```
+
+```js
+const list = document.getElementById("list");
+
+// ONE listener handles every item, now and in the future
+list.addEventListener("click", (e) => {
+  const li = e.target.closest("li");
+  if (!li) return;                       // clicked the gap between items
+  if (e.target.closest(".del")) {
+    li.remove();
+    console.log("deleted:", li.querySelector("span").textContent);
+  } else {
+    li.classList.toggle("done");
+  }
+});
+
+document.getElementById("add").addEventListener("submit", (e) => {
+  e.preventDefault();                    // don't reload the page
+  const input = document.getElementById("text");
+  const li = document.createElement("li");
+  const span = document.createElement("span");
+  span.textContent = input.value;
+  const del = document.createElement("button");
+  del.className = "del";
+  del.textContent = "✕";
+  li.append(span, " ", del);
+  list.append(li);
+  input.value = "";
+});
+```
+
+</Dom>
+
+## Stopping things
+
+- **`event.preventDefault()`** cancels the browser's own behaviour: following a link, submitting a form and reloading, ticking a checkbox, scrolling with the wheel. The event still travels.
+- **`event.stopPropagation()`** stops the event from travelling further up (or down). The browser's default still happens.
+
+Use `preventDefault` freely; it's how you take over a form or a link. Be careful with `stopPropagation`: other code (analytics, a menu that closes when you click outside it) may rely on events reaching the top, and stopping them causes puzzling bugs. Usually checking `e.target` in the outer listener is a better answer.
+
+<Callout kind="tip" title="Passive listeners">
+For `wheel`, `touchstart` and `touchmove`, add `{ passive: true }` when you won't call `preventDefault`. The browser can then scroll smoothly without waiting for your code. Station O11 explains why.
+</Callout>
+
+## Removing listeners and other options
+
+`removeEventListener(type, handler)` takes a listener off, but only if you pass **the very same function**. An arrow function written inline can't be removed, because you have no reference to it. The options object helps:
+
+- `{ once: true }`: the listener removes itself after running once.
+- `{ signal }`: pass an `AbortController`'s signal, and calling `controller.abort()` removes every listener that used it. Great for cleaning up a whole widget at once.
+
+```js
+const controller = new AbortController();
+window.addEventListener("resize", onResize, { signal: controller.signal });
+document.addEventListener("keydown", onKey, { signal: controller.signal });
+// later, when the widget closes:
+controller.abort(); // both listeners are gone
+```
+
+## Custom events
+
+Your own components can announce things with **custom events**. Create one with `new CustomEvent(name, { detail, bubbles })` and send it with `el.dispatchEvent(event)`. Listeners receive your data in `event.detail`:
+
+<Dom title="Your own event" height="130">
+
+```html
+<div id="cart">Cart: <span id="n">0</span> items <button id="add">Add a book</button></div>
+<p id="toast"></p>
+```
+
+```js
+const cart = document.getElementById("cart");
+let count = 0;
+
+document.getElementById("add").addEventListener("click", () => {
+  count++;
+  document.getElementById("n").textContent = count;
+  cart.dispatchEvent(new CustomEvent("cart:change", { detail: { count }, bubbles: true }));
+});
+
+// some other part of the page listens, knowing nothing about the button
+document.addEventListener("cart:change", (e) => {
+  document.getElementById("toast").textContent = `Cart updated: ${e.detail.count}`;
+  console.log("heard cart:change with", e.detail);
+});
+```
+
+</Dom>
+
+Code can also fake ordinary events: `button.click()` fires a real click. Events made by scripts have `event.isTrusted` set to `false`, and some actions (such as opening a pop-up or going full screen) only work from real, trusted user events.
+
+## Challenges
+
+<DomCh ask="Make the `+` and `−` buttons change the number in `#count` by one each click, never going below 0. The check clicks the buttons for you.">
+
+```html
+<button id="minus">−</button> <span id="count">0</span> <button id="plus">+</button>
+```
+
+```js
+let n = 0;
+const show = () => (document.getElementById("count").textContent = n);
+document.getElementById("plus").addEventListener("click", () => { n++; show(); });
+```
+
+```js
+let n = 0;
+const show = () => (document.getElementById("count").textContent = String(n));
+document.getElementById("plus").addEventListener("click", () => { n++; show(); });
+document.getElementById("minus").addEventListener("click", () => { n = Math.max(0, n - 1); show(); });
+```
+
+```js
+const plus = document.getElementById("plus"), minus = document.getElementById("minus");
+const read = () => document.getElementById("count").textContent;
+const seen = [];
+plus.click(); plus.click(); plus.click(); seen.push(read());
+minus.click(); seen.push(read());
+minus.click(); minus.click(); minus.click(); seen.push(read());
+return seen;
+```
+
+</DomCh>
+
+<DomCh ask="Use one listener on `#menu` (event delegation) so that clicking any button gives that button the class `active`, takes `active` away from the others, and sets `#chosen` to the button's `data-view`. Buttons added later must work too.">
+
+```html
+<nav id="menu"><button data-view="home">Home</button><button data-view="shop">Shop</button><button data-view="help">Help</button></nav>
+<p>Showing: <span id="chosen">none</span></p>
+```
+
+```js
+for (const b of document.querySelectorAll("#menu button")) {
+  b.addEventListener("click", () => {
+    b.classList.add("active");
+    document.getElementById("chosen").textContent = b.dataset.view;
+  });
+}
+```
+
+```js
+const menu = document.getElementById("menu");
+menu.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b || !menu.contains(b)) return;
+  for (const other of menu.querySelectorAll("button")) other.classList.toggle("active", other === b);
+  document.getElementById("chosen").textContent = b.dataset.view;
+});
+```
+
+```js
+const menu = document.getElementById("menu");
+const extra = document.createElement("button");
+extra.dataset.view = "news"; extra.textContent = "News";
+menu.append(extra);
+menu.children[1].click();
+const afterShop = [...menu.querySelectorAll(".active")].map((b) => b.dataset.view);
+extra.click();
+return { afterShop, afterNews: [...menu.querySelectorAll(".active")].map((b) => b.dataset.view), chosen: document.getElementById("chosen").textContent };
+```
+
+</DomCh>
+
+<DomCh ask="Stop the link from navigating and instead set `#msg` to `Link blocked: ` followed by its `href` attribute. Clicking the checkbox must still work normally.">
+
+```html
+<a id="link" href="/somewhere">Go somewhere</a>
+<label><input type="checkbox" id="box"> I agree</label>
+<p id="msg"></p>
+```
+
+```js
+document.addEventListener("click", (e) => {
+  e.preventDefault();
+  document.getElementById("msg").textContent = "Link blocked: " + document.getElementById("link").getAttribute("href");
+});
+```
+
+```js
+document.getElementById("link").addEventListener("click", (e) => {
+  e.preventDefault();
+  document.getElementById("msg").textContent = "Link blocked: " + e.currentTarget.getAttribute("href");
+});
+```
+
+```js
+document.getElementById("link").click();
+document.getElementById("box").click();
+return { msg: document.getElementById("msg").textContent, ticked: document.getElementById("box").checked };
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A listener is on a `ul`, and the user clicks a `span` inside an `li`. What is `event.target`?", ["The ul", "The li", "The span", "The document"], 2, "target is the innermost element; currentTarget is the ul whose listener runs."],
+  ["What is event delegation?", ["Passing an event to a worker", "One listener on a parent that handles events from its children", "Calling dispatchEvent", "Removing listeners automatically"], 1, "It relies on bubbling and works for children added later."],
+  ["What does `preventDefault()` do on a form's submit event?", ["Stops the event bubbling", "Stops the browser sending the form and reloading the page", "Clears the form", "Removes the listener"], 1, "You can then send the data yourself with fetch."],
+  ["Why doesn't `removeEventListener(\"click\", () => go())` remove anything?", ["Arrow functions can't be listeners", "It's a new function, not the one that was added", "You need capture: true", "click listeners can't be removed"], 1, "You must pass the very same function, or use { signal } or { once }."],
+  ["Which events should you use to support mouse, pen and touch with one set of code?", ["mouse events", "touch events", "pointer events", "key events"], 2, "Pointer events cover all three input types."],
+]} />
+
+## Exercises
+
+### 1. Drag a box
+Make a box that can be dragged around a page with pointer events: `pointerdown` starts the drag (and calls `setPointerCapture`), `pointermove` moves it, `pointerup` ends it. It should work with a mouse and a finger.
+
+### 2. Keyboard shortcuts
+Add shortcuts to a page: `/` focuses the search box, `Escape` clears it, and `Ctrl` + `K` opens a little command list. Make sure the shortcuts don't fire while the user is typing in another input.
+
+### 3. Click outside to close
+Build a dropdown menu that opens on a button click and closes when the user clicks anywhere outside it or presses `Escape`. Use one document listener with `closest` rather than `stopPropagation`.

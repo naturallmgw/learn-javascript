@@ -1,0 +1,384 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Storing data in the browser"
+track: d
+module: d7
+meta: "about 50 minutes · localStorage and sessionStorage · storing JSON · the storage event · cookies · IndexedDB in brief · the Cache API · what not to store · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Close a tab and its JavaScript variables are gone. To remember a user's settings, a half-written note or a game's high score, the browser offers several places to keep data on the user's device. In this station you'll learn which one to use when, how to store objects safely, and what must never be stored there at all."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d7-storage" wide caption="Browser storage options, from small and simple to large and powerful. All of them belong to one site (one origin) and live only on this device, in this browser." />
+
+| Storage | Size | Lifetime | API | Good for |
+| --- | --- | --- | --- | --- |
+| `localStorage` | about 5 MB | until cleared | simple, synchronous, strings only | settings, small drafts |
+| `sessionStorage` | about 5 MB | until the tab closes | same as localStorage | one tab's temporary state |
+| Cookies | about 4 KB each | you choose | awkward string | data the **server** must see on every request |
+| IndexedDB | large (a share of the disk) | until cleared | asynchronous, any data, indexes | offline data, files, big lists |
+| Cache API | large | until cleared | asynchronous, requests and responses | offline copies of pages and files |
+
+Every option is tied to the page's **origin** (scheme, host and port), so `https://shop.example` can't read what `https://blog.example` stored. And it's all on one device: storage doesn't follow the user to their phone. That needs a server (this course's progress sync uses one, through your NLM Learn account).
+
+## localStorage and sessionStorage
+
+Both have the same small API. Keys and values are always **strings**:
+
+```js
+localStorage.setItem("theme", "dark");
+localStorage.getItem("theme");      // "dark"
+localStorage.getItem("missing");    // null
+localStorage.removeItem("theme");
+localStorage.clear();               // everything for this origin
+localStorage.length;                // number of keys
+localStorage.key(0);                // the first key's name
+```
+
+`localStorage` keeps data until the user or your code clears it. `sessionStorage` keeps it only for the life of that tab: a reload keeps it, closing the tab throws it away, and a second tab gets its own copy.
+
+### Storing objects: use JSON
+
+Because everything becomes a string, storing an object directly turns it into the useless text `"[object Object]"`. Numbers and booleans come back as strings too. Convert with `JSON.stringify` on the way in and `JSON.parse` on the way out (station B15):
+
+<Js title="Strings only: why JSON matters">
+
+```js
+// A stand-in with the same behaviour as localStorage (console labs have no page storage)
+class MemoryStorage {
+  #m = new Map();
+  getItem(k) { return this.#m.has(String(k)) ? this.#m.get(String(k)) : null; }
+  setItem(k, v) { this.#m.set(String(k), String(v)); }
+  removeItem(k) { this.#m.delete(String(k)); }
+  get length() { return this.#m.size; }
+}
+const storage = new MemoryStorage();
+
+storage.setItem("user", { name: "Ada" });
+console.log("object stored directly:", storage.getItem("user"));
+
+storage.setItem("count", 5);
+console.log("number comes back as:", typeof storage.getItem("count"), storage.getItem("count") + 1);
+
+storage.setItem("user", JSON.stringify({ name: "Ada", langs: ["js", "py"] }));
+const user = JSON.parse(storage.getItem("user"));
+console.log("with JSON:", user.name, user.langs);
+
+storage.setItem("bad", "{not json");
+try { JSON.parse(storage.getItem("bad")); }
+catch (e) { console.log("bad data throws:", e.name); }
+```
+
+</Js>
+
+Always be ready for stored data to be missing, out of date or broken: the user may have cleared it, another version of your app may have written it, or someone may have edited it by hand in the developer tools. Wrap the read in a function with a fallback:
+
+```js
+function load(key, fallback) {
+  try {
+    const text = localStorage.getItem(key);
+    return text === null ? fallback : JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+const settings = load("settings", { theme: "light", fontSize: 16 });
+```
+
+### Storage can be unavailable
+
+`localStorage` can throw: in some private browsing modes, when the user blocks site data, when the quota is full, and inside sandboxed frames like this site's page labs. Code that must not break can test it once and fall back to memory. The notes app below does exactly that, so it saves for real in your own pages and keeps working in this lab:
+
+<Dom title="A notes app that survives a reload" parts="html css js" height="220">
+
+```html
+<textarea id="note" rows="5" placeholder="Write something, then reload…"></textarea>
+<p id="status"></p>
+```
+
+```css
+textarea { width: 100%; box-sizing: border-box; }
+#status { color: #666; font-size: 14px; }
+```
+
+```js
+function getStorage() {
+  try {
+    const t = "__test__";
+    localStorage.setItem(t, t);
+    localStorage.removeItem(t);
+    return localStorage;
+  } catch {
+    const m = new Map();  // memory only: lost on reload, but nothing breaks
+    return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  }
+}
+const store = getStorage();
+console.log(store === globalThis.localStorage ? "using localStorage" : "storage blocked here: using memory");
+
+const note = document.getElementById("note");
+const status = document.getElementById("status");
+note.value = store.getItem("note") ?? "";
+
+let timer;
+note.addEventListener("input", () => {
+  status.textContent = "Typing…";
+  clearTimeout(timer);
+  timer = setTimeout(() => {               // save once typing pauses
+    store.setItem("note", note.value);
+    status.textContent = `Saved at ${new Date().toLocaleTimeString()}`;
+  }, 400);
+});
+```
+
+</Dom>
+
+### The storage event
+
+When one tab changes `localStorage`, **other tabs** of the same site get a `storage` event on `window` with `key`, `oldValue` and `newValue`. That lets every open tab stay in step, for example logging out everywhere at once or updating a theme. (The tab that made the change doesn't get the event.) This site uses it so that marking a station visited in one tab updates the map in another.
+
+```js
+window.addEventListener("storage", (e) => {
+  if (e.key === "theme") applyTheme(e.newValue);
+});
+```
+
+## Cookies
+
+Cookies are older and different: they're small, and the browser **sends them to the server with every request** to that site. That's their purpose: a server sets a session cookie when you log in and reads it on each request to know who you are. Cookies have options for lifetime and safety:
+
+```js
+document.cookie = "lang=en; max-age=31536000; path=/; SameSite=Lax; Secure";
+console.log(document.cookie); // "lang=en; other=..." all visible cookies in one string
+```
+
+Reading `document.cookie` gives one long string. Splitting it is a classic small job:
+
+<Js title="Parsing a cookie string">
+
+```js
+// what document.cookie might return on a real site
+const cookieString = "lang=en; theme=dark; cart=%7B%22items%22%3A3%7D; consent=yes";
+
+function parseCookies(str) {
+  const out = {};
+  for (const part of str.split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+const cookies = parseCookies(cookieString);
+console.log(cookies);
+console.log("cart:", JSON.parse(cookies.cart));
+// to write a value safely, encode it:
+console.log("cart=" + encodeURIComponent(JSON.stringify({ items: 4 })) + "; max-age=3600; path=/");
+```
+
+</Js>
+
+The most important cookies, login sessions, should be marked **`HttpOnly`** by the server so that JavaScript **can't** read them at all. That protects them if an attacker manages to run script on your page. For data only your JavaScript needs, use `localStorage` or IndexedDB instead; it isn't sent over the network on every request.
+
+## IndexedDB
+
+For more than a few kilobytes, or for structured data you want to search, use **IndexedDB**: a real database in the browser. It stores almost any value (objects, arrays, dates, Blobs, files) without JSON, holds far more data, has indexes for fast lookups and transactions for safety, and works inside Web Workers.
+
+Its built-in API is old and event-based, so most people use a tiny promise wrapper such as the `idb` library. Here is the raw API, wrapped in promises by hand. This lab uses the real IndexedDB of your browser (in the worker that runs the lab), so the visit counter really goes up each time you run it:
+
+<Js title="A real IndexedDB database" nocheck>
+
+```js
+const req = (r) => new Promise((ok, fail) => { r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error); });
+
+function openDb() {
+  const open = indexedDB.open("loop-demo", 1);
+  open.onupgradeneeded = () => {            // runs the first time, or when the version goes up
+    const db = open.result;
+    const notes = db.createObjectStore("notes", { keyPath: "id", autoIncrement: true });
+    notes.createIndex("byTag", "tag");
+    db.createObjectStore("meta");
+  };
+  return req(open);
+}
+
+const db = await openDb();
+const tx = db.transaction(["notes", "meta"], "readwrite");
+const notes = tx.objectStore("notes");
+const meta = tx.objectStore("meta");
+
+const visits = ((await req(meta.get("visits"))) ?? 0) + 1;
+meta.put(visits, "visits");
+notes.add({ text: `Run number ${visits}`, tag: visits % 2 ? "odd" : "even", at: new Date() });
+
+const odd = await req(notes.index("byTag").getAll("odd"));
+console.log("you've run this lab", visits, "times");
+console.log("odd-numbered notes:", odd.map((n) => n.text));
+console.log("dates come back as real Dates:", odd[0].at instanceof Date);
+db.close();
+```
+
+</Js>
+
+The pieces: a **database** with a version number; **object stores** (like tables) created in `onupgradeneeded`; **transactions** that group reads and writes so they all succeed or fail together; **indexes** for looking things up by a field other than the key. Station K4 and the capstones use it for offline apps.
+
+## The Cache API
+
+The **Cache API** stores pairs of `Request` and `Response` objects: copies of pages, scripts, images and API replies. Together with a **service worker**, which can answer the page's network requests itself, it lets a site work offline:
+
+```js
+const cache = await caches.open("app-v1");
+await cache.addAll(["/", "/styles.css", "/app.js"]);  // download and keep
+const saved = await cache.match("/styles.css");        // a Response, or undefined
+```
+
+## What not to store
+
+Anything in browser storage can be read by **any script running on your page**, including a malicious one injected through an XSS bug (station O3) or a compromised library. It can also be read by anyone with access to the device. So:
+
+- **Never** store passwords, credit card numbers or other secrets.
+- Avoid storing login tokens in `localStorage`; an `HttpOnly` cookie set by the server is safer for sessions.
+- Treat stored data as untrusted input: validate it when you read it, just as you would data from a server.
+- Storage can be cleared at any time, by the user or by the browser when space runs low. Don't keep the only copy of anything important there. `navigator.storage.persist()` asks the browser to keep your data, and `navigator.storage.estimate()` shows how much space you're using.
+
+<Callout kind="note" title="Privacy rules">
+In many countries, storing data that isn't strictly needed for the site to work (such as tracking or advertising cookies) requires the user's consent. A theme setting or a draft the user asked you to keep doesn't.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `load(storage, key, fallback)` that returns the parsed JSON stored under `key`, or `fallback` when the key is missing or holds broken JSON, and `save(storage, key, value)` that stores `value` as JSON. `storage` has the same `getItem` and `setItem` as localStorage.">
+
+```js
+function load(storage, key, fallback) {
+  return JSON.parse(storage.getItem(key));
+}
+function save(storage, key, value) {
+  storage.setItem(key, value);
+}
+```
+
+```js
+function load(storage, key, fallback) {
+  const text = storage.getItem(key);
+  if (text === null) return fallback;
+  try { return JSON.parse(text); } catch { return fallback; }
+}
+function save(storage, key, value) {
+  storage.setItem(key, JSON.stringify(value));
+}
+```
+
+```js
+const m = new Map();
+const s = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+save(s, "user", { name: "Ada", tags: ["a"] });
+s.setItem("broken", "{oops");
+save(s, "zero", 0);
+return [load(s, "user", null), load(s, "missing", "dflt"), load(s, "broken", []), load(s, "zero", 99)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `setWithExpiry(storage, key, value, ttlMs, now)` that stores the value together with the time it expires, and `getWithExpiry(storage, key, now)` that returns the value, or `null` (and removes the key) once `now` is at or past the expiry time. Times are numbers in milliseconds.">
+
+```js
+function setWithExpiry(storage, key, value, ttlMs, now) {
+  storage.setItem(key, JSON.stringify(value));
+}
+function getWithExpiry(storage, key, now) {
+  const text = storage.getItem(key);
+  return text === null ? null : JSON.parse(text);
+}
+```
+
+```js
+function setWithExpiry(storage, key, value, ttlMs, now) {
+  storage.setItem(key, JSON.stringify({ value, expires: now + ttlMs }));
+}
+function getWithExpiry(storage, key, now) {
+  const text = storage.getItem(key);
+  if (text === null) return null;
+  const item = JSON.parse(text);
+  if (now >= item.expires) { storage.removeItem(key); return null; }
+  return item.value;
+}
+```
+
+```js
+const m = new Map();
+const s = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+setWithExpiry(s, "token", { id: 7 }, 1000, 5000);
+return [getWithExpiry(s, "token", 5500), getWithExpiry(s, "token", 6000), m.has("token"), getWithExpiry(s, "none", 0)];
+```
+
+</JsCh>
+
+<DomCh ask="Make the checkbox list remember which items are ticked: whenever a box changes, save an array of the ticked boxes’ `value`s as JSON under the key `packed` in `store`, and when the page starts, tick the boxes listed there. `store` is already made for you.">
+
+```html
+<label><input type="checkbox" value="passport"> Passport</label>
+<label><input type="checkbox" value="charger"> Charger</label>
+<label><input type="checkbox" value="snacks"> Snacks</label>
+```
+
+```js
+const store = window.__store ??= new Map(); // stands in for localStorage here
+const boxes = document.querySelectorAll("input[type=checkbox]");
+for (const box of boxes) {
+  box.addEventListener("change", () => {
+    store.set("packed", box.value);
+  });
+}
+```
+
+```js
+const store = window.__store ??= new Map(); // stands in for localStorage here
+const boxes = [...document.querySelectorAll("input[type=checkbox]")];
+const saved = JSON.parse(store.get("packed") ?? "[]");
+for (const box of boxes) {
+  box.checked = saved.includes(box.value);
+  box.addEventListener("change", () => {
+    store.set("packed", JSON.stringify(boxes.filter((b) => b.checked).map((b) => b.value)));
+  });
+}
+```
+
+```js
+const boxes = [...document.querySelectorAll("input[type=checkbox]")];
+boxes[2].click(); boxes[0].click();
+const afterClicks = window.__store.get("packed");
+window.__store.set("packed", JSON.stringify(["charger"]));
+return afterClicks;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `localStorage.setItem(\"n\", 5)` then `getItem(\"n\")` give?", ["5 (a number)", "\"5\" (a string)", "null", "An error"], 1, "Everything is stored as a string; convert numbers and use JSON for objects."],
+  ["When is sessionStorage cleared?", ["Never", "When the browser updates", "When the tab is closed", "Every hour"], 2, "Each tab has its own sessionStorage, kept across reloads."],
+  ["Which storage is sent to the server with every request?", ["localStorage", "IndexedDB", "Cookies", "The Cache API"], 2, "That's what cookies are for; use other storage for data only the page needs."],
+  ["When would you choose IndexedDB over localStorage?", ["For one small setting", "For large or structured data, files, or searching by fields", "For data the server must see", "Never: it's deprecated"], 1, "It's asynchronous, stores almost any value and has indexes."],
+  ["Why shouldn't you keep a login token in localStorage?", ["It's too small", "Any script on the page, including injected ones, can read it", "It's cleared on every reload", "Servers can't read it"], 1, "An HttpOnly cookie can't be read by JavaScript at all."],
+]} />
+
+## Exercises
+
+### 1. Settings panel
+Build a settings panel (theme, font size, language) whose values are saved as one JSON object, restored on load with a fallback, and kept in step across tabs with the `storage` event. Add a version number to the stored object and migrate old versions.
+
+### 2. Offline reading list
+Using IndexedDB, store articles (title, link, tags, date added). Add, delete and list them, with a tag filter that uses an index. Check in the browser's developer tools (Application tab) that the data is really there.
+
+### 3. Storage inspector
+Write a function that lists every key in `localStorage` with the size of its value in bytes, sorted largest first, and the total. Run it on a few websites you use from the browser's console and look at what they keep.

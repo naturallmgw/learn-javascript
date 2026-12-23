@@ -1,0 +1,363 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Building elements"
+track: d
+module: d3
+meta: "about 45 minutes · createElement · append and prepend · removing and replacing · DocumentFragment · template elements · rendering a list from data · why innerHTML with user text is dangerous · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Real apps don't just tweak the page, they build it: a list of products from a server, a message that appears in a chat, a row added to a table. In this station you'll create elements from scratch, put them where they belong, take them away again, and render a whole list from an array of data without opening the door to injected HTML."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="d3-render" wide caption="Rendering turns data into elements: for each item in an array, create an element, fill it in with safe text, and add it to the page. Collect new elements in a fragment first so the page is updated once, not once per item." />
+
+## Creating and adding elements
+
+Making an element takes three steps: **create** it, **fill it in**, and **attach** it to the page. Until it's attached, it exists only in memory and nobody sees it.
+
+```js
+const li = document.createElement("li");   // 1. create
+li.textContent = "Buy milk";                // 2. fill in
+li.className = "todo";
+document.querySelector("#list").append(li); // 3. attach
+```
+
+There are several ways to attach:
+
+| Method | Puts the new node |
+| --- | --- |
+| `parent.append(a, b, ...)` | at the end, inside the parent |
+| `parent.prepend(a, ...)` | at the start, inside the parent |
+| `el.before(a)`, `el.after(a)` | just before or after `el`, as a sibling |
+| `el.replaceWith(a)` | in place of `el` |
+| `el.insertAdjacentElement(where, a)` | at `"beforebegin"`, `"afterbegin"`, `"beforeend"` or `"afterend"` |
+
+`append` and its friends also accept plain strings, which become text nodes. The older `appendChild` and `insertBefore` still work but take one node at a time.
+
+<Dom title="Create, fill, attach" height="190">
+
+```html
+<ul id="list">
+  <li>Middle item</li>
+</ul>
+```
+
+```js
+const list = document.getElementById("list");
+const middle = list.firstElementChild;
+
+const last = document.createElement("li");
+last.textContent = "Added at the end";
+list.append(last);
+
+const first = document.createElement("li");
+first.textContent = "Added at the start";
+list.prepend(first);
+
+const extra = document.createElement("li");
+extra.textContent = "Squeezed in after the middle";
+middle.after(extra);
+
+const note = document.createElement("p");
+note.append("The list now has ", String(list.children.length), " items.");
+list.after(note);
+```
+
+</Dom>
+
+## Moving, removing and replacing
+
+A node can only be in one place. Appending an element that's already in the page **moves** it; it isn't copied. To copy, use `el.cloneNode(true)` (the `true` means copy the children too).
+
+To take something out, call `el.remove()`. To swap it for something else, `el.replaceWith(newEl)`. To empty an element completely, `el.replaceChildren()` with no arguments, or give it new children: `el.replaceChildren(a, b)`.
+
+<Dom title="Move, copy, remove" height="200">
+
+```html
+<ol id="todo"><li>Write report</li><li>Call Sam</li></ol>
+<ol id="done"><li>Buy stamps</li></ol>
+<button id="go">Run the steps</button>
+```
+
+```js
+document.getElementById("go").addEventListener("click", () => {
+  const todo = document.getElementById("todo");
+  const done = document.getElementById("done");
+
+  done.append(todo.firstElementChild);           // moves "Write report"
+  const copy = done.lastElementChild.cloneNode(true);
+  copy.textContent += " (copy)";
+  todo.append(copy);                              // a copy stays behind
+
+  done.firstElementChild.remove();                // "Buy stamps" is gone
+  console.log("todo:", todo.textContent, "| done:", done.textContent);
+});
+```
+
+</Dom>
+
+## Building HTML from strings: the danger
+
+It's tempting to build elements with a template string and `innerHTML`:
+
+```js
+list.innerHTML += `<li>${item.name}</li>`; // don't
+```
+
+This has two problems. It's **slow and destructive**: `+=` re-parses the whole list, throwing away the existing elements along with their event listeners and any text typed into inputs. Worse, it's **dangerous**: if `item.name` came from a user or a server, they can put HTML in it.
+
+<Dom title="Why user text must never go into innerHTML" height="150">
+
+```html
+<p>Unsafe: <span id="unsafe"></span></p>
+<p>Safe: <span id="safe"></span></p>
+```
+
+```js
+// pretend this came from a comment box on your site
+const name = 'Bob<img src="x" onerror="console.log(\'injected code ran!\')">';
+
+document.getElementById("unsafe").innerHTML = name;  // the attacker's code runs
+document.getElementById("safe").textContent = name;  // shown as harmless text
+```
+
+</Dom>
+
+The injected `onerror` code ran. Here it only logs, but on a real site it could read the page, send the user's data away or act as them. This is **cross-site scripting** (XSS), one of the most common web security bugs. The rule:
+
+- Text from anywhere outside your own code goes in with `textContent`, `setAttribute` or `createElement`, never `innerHTML`.
+- Use `innerHTML` only with fixed strings you wrote yourself.
+- If you really must insert outside HTML (say, a blog post written in a rich editor), clean it with a library such as DOMPurify first. Newer browsers are adding `setHTML()` which does this safely.
+
+## Rendering a list from data
+
+Most interfaces are data turned into elements. Write a small function that takes one item and returns its element, then map the data through it:
+
+<Dom title="A product list from an array" parts="html css js" height="230">
+
+```html
+<h3>Products</h3>
+<ul id="products"></ul>
+```
+
+```css
+#products { list-style: none; padding: 0; display: grid; gap: 6px; }
+.product { display: flex; justify-content: space-between; padding: 6px 10px; border: 1px solid #ccd; border-radius: 6px; }
+.product.out { opacity: .5; text-decoration: line-through; }
+.price { font-weight: bold; }
+```
+
+```js
+const products = [
+  { id: 1, name: "Desk lamp", price: 24.5, stock: 3 },
+  { id: 2, name: "Notebook <A5>", price: 3.2, stock: 0 },
+  { id: 3, name: "Fountain pen", price: 18, stock: 12 },
+];
+
+function productItem(p) {
+  const li = document.createElement("li");
+  li.className = "product";
+  li.classList.toggle("out", p.stock === 0);
+  li.dataset.id = p.id;
+
+  const name = document.createElement("span");
+  name.textContent = p.name;              // safe even with < and >
+  const price = document.createElement("span");
+  price.className = "price";
+  price.textContent = `€${p.price.toFixed(2)}`;
+
+  li.append(name, price);
+  return li;
+}
+
+document.getElementById("products").replaceChildren(...products.map(productItem));
+console.log("rendered", products.length, "products");
+```
+
+</Dom>
+
+`replaceChildren(...)` swaps in the whole new list in one go. When the data changes, call it again and the list is rebuilt. Frameworks such as React (station S2) are, at heart, a clever and efficient version of this idea.
+
+## Fragments and templates
+
+Every time you add something to the page, the browser may have to recalculate the layout. Adding 1,000 items one at a time is slower than adding them all at once. A **`DocumentFragment`** is a lightweight container that isn't part of the page: build into it, then append the fragment, and only its children move into the page.
+
+```js
+const frag = document.createDocumentFragment();
+for (const p of products) frag.append(productItem(p));
+list.append(frag); // one update
+```
+
+(`append(...array)` and `replaceChildren(...array)` already do one update, so you need fragments less than you used to.)
+
+For bigger chunks of markup, write the structure once in HTML inside a **`<template>`** element. Its contents aren't shown or run; you clone them and fill in the gaps:
+
+<Dom title="Cloning a template" height="210">
+
+```html
+<template id="card-tpl">
+  <article class="card">
+    <h4 class="who"></h4>
+    <p class="msg"></p>
+    <small class="when"></small>
+  </article>
+</template>
+<div id="feed"></div>
+```
+
+```js
+const tpl = document.getElementById("card-tpl");
+const messages = [
+  { who: "Lina", msg: "Lunch at 1?", when: "09:12" },
+  { who: "Omar", msg: "Sure! <b>Pizza</b>?", when: "09:14" },
+];
+
+const feed = document.getElementById("feed");
+for (const m of messages) {
+  const card = tpl.content.cloneNode(true); // a fragment holding a copy
+  card.querySelector(".who").textContent = m.who;
+  card.querySelector(".msg").textContent = m.msg;
+  card.querySelector(".when").textContent = m.when;
+  feed.append(card);
+}
+console.log(feed.querySelectorAll(".card").length, "cards");
+```
+
+</Dom>
+
+<Callout kind="deep" title="Building with a helper">
+Many projects write a tiny helper like `h("li", { className: "item" }, "text")` that creates an element, sets properties and appends children in one call. It keeps rendering code short and safe, and it's how JSX works under the hood (station S2).
+</Callout>
+
+## Challenges
+
+<DomCh ask="Render the `people` array into `#people` as one `li` per person with the text `Name (age)`, for example `Ada (36)`. Use safe text, not innerHTML.">
+
+```html
+<ul id="people"></ul>
+```
+
+```js
+const people = [{ name: "Ada", age: 36 }, { name: "Linus", age: 28 }, { name: "<Mallory>", age: 99 }];
+const li = document.createElement("li");
+li.textContent = people[0].name;
+document.getElementById("people").append(li);
+```
+
+```js
+const people = [{ name: "Ada", age: 36 }, { name: "Linus", age: 28 }, { name: "<Mallory>", age: 99 }];
+const items = people.map((p) => {
+  const li = document.createElement("li");
+  li.textContent = `${p.name} (${p.age})`;
+  return li;
+});
+document.getElementById("people").replaceChildren(...items);
+```
+
+```js
+const ul = document.getElementById("people");
+return { items: [...ul.children].map((li) => li.textContent), injected: ul.querySelector("mallory") !== null };
+```
+
+</DomCh>
+
+<DomCh ask="Write `addRow(name, qty)` that appends a row to the table body `#rows` with two cells, then call it for `Apples, 4` and `Pears, 2`. Finally remove the placeholder row that has the class `empty`.">
+
+```html
+<table>
+  <thead><tr><th>Item</th><th>Qty</th></tr></thead>
+  <tbody id="rows"><tr class="empty"><td colspan="2">Nothing yet</td></tr></tbody>
+</table>
+```
+
+```js
+function addRow(name, qty) {
+  // build a tr with two td cells
+}
+addRow("Apples", 4);
+addRow("Pears", 2);
+```
+
+```js
+function addRow(name, qty) {
+  const tr = document.createElement("tr");
+  for (const value of [name, qty]) {
+    const td = document.createElement("td");
+    td.textContent = value;
+    tr.append(td);
+  }
+  document.getElementById("rows").append(tr);
+}
+addRow("Apples", 4);
+addRow("Pears", 2);
+document.querySelector("#rows .empty").remove();
+```
+
+```js
+return [...document.querySelectorAll("#rows tr")].map((tr) => [...tr.cells].map((td) => td.textContent));
+```
+
+</DomCh>
+
+<DomCh ask="Move every `li` with the class `done` from `#todo` to the end of `#finished`, keeping their order, then set the text of `#count` to how many items are left in `#todo`.">
+
+```html
+<ul id="todo"><li class="done">Email Ana</li><li class="done">Pay rent</li><li>Book train</li><li class="done">Plan trip</li></ul>
+<ul id="finished"><li>Old task</li></ul>
+<p>Left: <span id="count"></span></p>
+```
+
+```js
+const todo = document.getElementById("todo");
+for (const li of todo.children) {
+  if (li.classList.contains("done")) document.getElementById("finished").append(li);
+}
+document.getElementById("count").textContent = todo.children.length;
+```
+
+```js
+const todo = document.getElementById("todo");
+const finished = document.getElementById("finished");
+finished.append(...todo.querySelectorAll(".done"));
+document.getElementById("count").textContent = String(todo.children.length);
+```
+
+```js
+return {
+  todo: [...document.querySelectorAll("#todo li")].map((li) => li.textContent),
+  finished: [...document.querySelectorAll("#finished li")].map((li) => li.textContent),
+  count: document.getElementById("count").textContent,
+};
+```
+
+</DomCh>
+
+The starting code for the last challenge has a real bug worth spotting: `children` is a live list, and moving an item out of it while looping skips the next one.
+
+## Check yourself
+
+<Quiz q={[
+  ["You `append` an element that is already somewhere else on the page. What happens?", ["It's copied", "It's moved", "It throws an error", "Nothing"], 1, "A node can only be in one place; use cloneNode to copy."],
+  ["Why is `list.innerHTML += \"<li>…</li>\"` a poor way to add an item?", ["innerHTML is read-only", "It re-parses the whole list, losing listeners and typed input", "It only works once", "It adds the item at the start"], 1, "The old elements are thrown away and rebuilt from the string."],
+  ["A user's name contains `<img onerror=...>`. How should you show it?", ["innerHTML", "textContent", "outerHTML", "document.write"], 1, "textContent shows it as text; innerHTML would run the attacker's code."],
+  ["What does `template.content.cloneNode(true)` give you?", ["The template element itself", "A fragment with a copy of the template's contents", "A string of HTML", "A live view of the template"], 1, "Fill in the copy, then append it to the page."],
+  ["What does `el.replaceChildren()` with no arguments do?", ["Nothing", "Removes all of el's children", "Removes el", "Copies el"], 1, "With arguments, it replaces the children with those nodes."],
+]} />
+
+## Exercises
+
+### 1. A tiny element helper
+Write `h(tag, props, ...children)` that creates an element, copies `props` onto it (with `dataset` and `className` handled), and appends children (strings become text). Rebuild the product list with it and compare the length of the code.
+
+### 2. Sortable table
+Render an array of 10 countries with name, capital and population into a table. Clicking a column heading sorts the data by that column and renders again. Clicking the same heading twice reverses the order.
+
+### 3. Chat window
+Build a chat box: typing a message and pressing Enter adds a message card from a `<template>` with the time, keeps only the last 50 messages and scrolls to the bottom. Try sending `<b>hi</b>` and check it's shown as text.
