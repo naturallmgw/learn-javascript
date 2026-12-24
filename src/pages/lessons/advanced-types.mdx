@@ -1,0 +1,365 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Advanced types"
+track: t
+module: t5
+meta: "about 60 minutes · discriminated unions · exhaustive checks with never · type guards · utility types (Partial, Required, Pick, Omit, Record, ReturnType) · mapped types · conditional types and infer · template literal types · as const and satisfies · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "TypeScript's type system can compute new types from old ones. This station covers the tools behind well-typed libraries: unions the compiler can tell apart, checks that fail when you forget a case, types made by transforming other types, and the satisfies operator. You'll finish with a state machine where the compiler refuses any transition that isn't allowed."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t5-union" wide caption="A discriminated union: every variant has the same tag property with a different literal value. Checking the tag narrows the value to exactly one variant, and a never check at the end makes the compiler tell you about any variant you forgot." />
+
+## Discriminated unions
+
+You met unions in station T2. A **discriminated union** (or tagged union) is a union of object types that all share one property, the **tag**, with a different literal value in each. Checking the tag tells TypeScript exactly which variant you have:
+
+```ts
+type Shape =
+  | { kind: "circle"; radius: number }
+  | { kind: "rect"; width: number; height: number }
+  | { kind: "triangle"; base: number; height: number };
+```
+
+This is the TypeScript way to model "one of several shapes of data": API responses, actions in a reducer, states of a request, messages between workers.
+
+## Exhaustive checks with never
+
+In a `switch` on the tag, each `case` narrows the value. After the last case, the only thing left is `never`, the type with no values. Assigning the leftover to a `never` variable turns "I forgot a case" into a compile error, the moment someone adds a new variant:
+
+<Ts title="Exhaustive switch" expect="error">
+
+```ts
+type Shape =
+  | { kind: "circle"; radius: number }
+  | { kind: "rect"; width: number; height: number }
+  | { kind: "triangle"; base: number; height: number };
+
+function assertNever(x: never): never {
+  throw new Error("Unhandled variant: " + JSON.stringify(x));
+}
+
+function area(s: Shape): number {
+  switch (s.kind) {
+    case "circle": return Math.PI * s.radius ** 2;      // s is the circle variant here
+    case "rect": return s.width * s.height;
+    // the triangle case is missing
+    default: return assertNever(s);                      // error: triangle is not never
+  }
+}
+
+console.log(area({ kind: "circle", radius: 1 }).toFixed(2), area({ kind: "rect", width: 2, height: 5 }));
+console.log(area({ kind: "triangle", base: 4, height: 3 }));
+```
+
+</Ts>
+
+Add `case "triangle": return (s.base * s.height) / 2;` and both the type error and the run-time error go away.
+
+## Type guards
+
+When `typeof`, `in` and equality checks aren't enough, write a function that returns a **type predicate**, `value is Type`. TypeScript then narrows wherever you call it:
+
+```ts
+type Fish = { swim(): void };
+type Bird = { fly(): void };
+function isFish(pet: Fish | Bird): pet is Fish {
+  return "swim" in pet;
+}
+```
+
+TypeScript trusts a predicate, so make sure the check is correct. A common use is filtering: `values.filter((v): v is string => typeof v === "string")` gives a `string[]`. (Since TypeScript 5.5, simple filters like `values.filter((v) => typeof v === "string")` are inferred as predicates automatically.)
+
+## Utility types
+
+TypeScript ships generic types that transform other types. The ones you'll use every week:
+
+| Type | Makes |
+| --- | --- |
+| `Partial<T>` | every property optional (for updates and patches) |
+| `Required<T>` | every property required |
+| `Readonly<T>` | every property readonly |
+| `Pick<T, K>` | only the properties named in K |
+| `Omit<T, K>` | every property except those in K |
+| `Record<K, V>` | an object with keys K and values V |
+| `ReturnType<F>`, `Parameters<F>` | a function's return type, its parameter types |
+| `Awaited<T>` | what a promise resolves to |
+| `NonNullable<T>` | T without null and undefined |
+
+<Ts title="Utility types in use">
+
+```ts
+type User = { id: number; name: string; email: string; password: string; createdAt: Date };
+
+type PublicUser = Omit<User, "password">;                  // safe to send to the browser
+type NewUser = Pick<User, "name" | "email" | "password">;  // what a sign-up form sends
+type UserPatch = Partial<Omit<User, "id" | "createdAt">>;  // what an edit may change
+
+function toPublic({ password, ...rest }: User): PublicUser {
+  return rest;
+}
+function applyPatch(user: User, patch: UserPatch): User {
+  return { ...user, ...patch };
+}
+
+async function loadUser(id: number) {
+  return { id, name: "Ada", email: "ada@example.com", password: "x", createdAt: new Date(0) };
+}
+type Loaded = Awaited<ReturnType<typeof loadUser>>;       // the object type, unwrapped from the Promise
+
+const u: Loaded = await loadUser(1);
+const roles: Record<"admin" | "editor" | "viewer", number> = { admin: 1, editor: 3, viewer: 40 };
+console.log(toPublic(applyPatch(u, { name: "Ada L." })), roles.viewer);
+```
+
+</Ts>
+
+## Mapped types
+
+Utility types are built from **mapped types**, which loop over keys: `{ [K in keyof T]: ... }`. You can add or remove `readonly` and `?`, and rename keys with `as`:
+
+```ts
+type MyPartial<T> = { [K in keyof T]?: T[K] };
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type Getters<T> = { [K in keyof T as `get${Capitalize<string & K>}`]: () => T[K] };
+type UserGetters = Getters<{ name: string; age: number }>;
+// { getName: () => string; getAge: () => number }
+```
+
+## Conditional types and infer
+
+A **conditional type** picks a type based on a test: `T extends U ? X : Y`. With `infer`, it can pull a type out of another one. That's how `ReturnType` and `Awaited` are written:
+
+```ts
+type IsString<T> = T extends string ? true : false;
+type ElementOf<T> = T extends (infer E)[] ? E : never;
+type MyReturnType<F> = F extends (...args: any[]) => infer R ? R : never;
+type A = ElementOf<string[]>;          // string
+```
+
+Conditional types **distribute** over unions: `NonNullable<string | null>` checks each member separately and keeps `string`.
+
+## Template literal types
+
+Types can be built from strings too. Combined with unions, they generate every combination:
+
+```ts
+type Size = "sm" | "md" | "lg";
+type Side = "top" | "bottom";
+type Margin = `m${Capitalize<Side>}-${Size}`;   // "mTop-sm" | "mTop-md" | … six in all
+type EventName<T extends string> = `on${Capitalize<T>}`;
+```
+
+## as const and satisfies
+
+`as const` makes TypeScript infer the narrowest, readonly type: literal values instead of `string`, tuples instead of arrays. It's how you turn a list of values into a union type without writing it twice.
+
+`satisfies` checks that a value matches a type **without** changing the value's inferred type. With a plain annotation, you'd lose the specific keys and literals; with `satisfies` you keep them and still get checked:
+
+<Ts title="as const and satisfies" expect="error">
+
+```ts
+const ROLES = ["admin", "editor", "viewer"] as const;
+type Role = (typeof ROLES)[number];               // "admin" | "editor" | "viewer"
+
+type Theme = Record<string, `#${string}`>;
+const annotated: Theme = { primary: "#0a7", danger: "#d22" };
+const checked = { primary: "#0a7", danger: "#d22" } satisfies Theme;
+
+console.log(checked.primary.toUpperCase());       // known key, fine
+console.log(annotated.primray);                   // typo, but no error: any string key is allowed
+console.log(checked.primray);                     // error: satisfies kept the exact keys
+const bad = { primary: "green" } satisfies Theme; // error: not a #colour
+
+function can(role: Role, action: "read" | "write") {
+  return action === "read" || role !== "viewer";
+}
+console.log(ROLES.map((r) => `${r}: ${can(r, "write")}`).join(", "));
+```
+
+</Ts>
+
+## A state machine the compiler checks
+
+Put it together: the states and their allowed transitions are a type, so moving to a state that isn't allowed from the current one is a compile error, not a run-time bug:
+
+<Ts title="A typed state machine" expect="error">
+
+```ts
+const transitions = {
+  idle: ["loading"],
+  loading: ["success", "failure"],
+  success: ["idle"],
+  failure: ["loading", "idle"],
+} as const satisfies Record<string, readonly string[]>;
+
+type State = keyof typeof transitions;
+type Next<S extends State> = (typeof transitions)[S][number];
+
+class Machine<S extends State> {
+  constructor(readonly state: S, readonly log: string[] = [state]) {}
+  to<N extends Next<S>>(next: N): Machine<N> {
+    if (!(transitions[this.state] as readonly string[]).includes(next)) {
+      throw new Error(`Can't go from ${this.state} to ${next}`);   // also guarded at run time
+    }
+    return new Machine(next, [...this.log, next]);
+  }
+}
+
+const m = new Machine("idle").to("loading").to("failure").to("loading").to("success");
+console.log(m.state, m.log.join(" → "));
+new Machine("idle").to("success");    // error: success isn't reachable from idle
+```
+
+</Ts>
+
+<Callout kind="deep" title="Don't over-engineer">
+Type-level programming is powerful and fun, and it can produce types nobody on your team can read. Use the advanced features where they prevent real mistakes (public APIs, data that crosses boundaries, state that must stay consistent) and keep everyday code plain.
+</Callout>
+
+## Challenges
+
+<TsCh ask="Model a network request with a discriminated union `RequestState` of four variants tagged by `status`: `idle`, `loading`, `success` (with `data: string[]`) and `error` (with `message: string`). Then write `describe(s: RequestState): string` with an exhaustive switch and an `assertNever` default, returning `Idle`, `Loading…`, `N items` or `Error: message`.">
+
+```ts
+type RequestState = { status: string; data?: string[]; message?: string };
+
+function describe(s: RequestState): string {
+  if (s.status === "success") return `${s.data.length} items`;
+  if (s.status === "error") return "Error: " + s.message.trim();
+  return "Idle";
+}
+```
+
+```ts
+type RequestState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "success"; data: string[] }
+  | { status: "error"; message: string };
+
+function assertNever(x: never): never {
+  throw new Error("Unhandled: " + JSON.stringify(x));
+}
+
+function describe(s: RequestState): string {
+  switch (s.status) {
+    case "idle": return "Idle";
+    case "loading": return "Loading…";
+    case "success": return `${s.data.length} items`;
+    case "error": return "Error: " + s.message;
+    default: return assertNever(s);
+  }
+}
+```
+
+```js
+return [
+  describe({ status: "idle" }),
+  describe({ status: "loading" }),
+  describe({ status: "success", data: ["a", "b"] }),
+  describe({ status: "error", message: "timeout" }),
+];
+```
+
+</TsCh>
+
+<TsCh ask="Using utility types (not by writing the properties out again), define `ProductSummary` as Product without `description` and `stock`, and `ProductUpdate` as an object where every property except `id` is optional. Then write `summarize(p: Product): ProductSummary` and `update(p: Product, u: ProductUpdate): Product`, which can't change the id.">
+
+```ts
+type Product = { id: string; name: string; price: number; description: string; stock: number };
+
+type ProductSummary = Product;
+type ProductUpdate = Product;
+
+function summarize(p: Product): ProductSummary {
+  const { description, stock, ...rest } = p;
+  return rest;
+}
+function update(p: Product, u: ProductUpdate): Product {
+  return { ...p, ...u };
+}
+const changed = update({ id: "p1", name: "Tea", price: 3, description: "", stock: 9 }, { price: 4 });
+```
+
+```ts
+type Product = { id: string; name: string; price: number; description: string; stock: number };
+
+type ProductSummary = Omit<Product, "description" | "stock">;
+type ProductUpdate = Partial<Omit<Product, "id">>;
+
+function summarize(p: Product): ProductSummary {
+  const { description, stock, ...rest } = p;
+  return rest;
+}
+function update(p: Product, u: ProductUpdate): Product {
+  return { ...p, ...u, id: p.id };
+}
+const changed = update({ id: "p1", name: "Tea", price: 3, description: "", stock: 9 }, { price: 4 });
+```
+
+```js
+const p = { id: "p1", name: "Tea", price: 3, description: "Black tea", stock: 9 };
+return [summarize(p), changed.price, update(p, { id: "hacked", name: "Green tea" })];
+```
+
+</TsCh>
+
+<TsCh ask="Write the conditional type `Unwrap<T>`: for an array it gives the element type, for a promise it gives what the promise resolves to, otherwise T itself (use `infer`). The lines at the bottom must then compile, and `unwrapFirst` must return the first element of an array or the value itself.">
+
+```ts
+type Unwrap<T> = T;
+
+function unwrapFirst<T>(value: T): Unwrap<T> {
+  return value as Unwrap<T>;
+}
+
+const a: Unwrap<number[]> = 5;
+const b: Unwrap<Promise<string>> = "done";
+const c: Unwrap<boolean> = true;
+```
+
+```ts
+type Unwrap<T> = T extends (infer E)[] ? E : T extends Promise<infer R> ? R : T;
+
+function unwrapFirst<T>(value: T): Unwrap<T> {
+  return (Array.isArray(value) ? value[0] : value) as Unwrap<T>;
+}
+
+const a: Unwrap<number[]> = 5;
+const b: Unwrap<Promise<string>> = "done";
+const c: Unwrap<boolean> = true;
+```
+
+```js
+return [a, b, c, unwrapFirst([7, 8, 9]), unwrapFirst("plain")];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What makes a union discriminated?", ["It has two members", "Every member has the same tag property with a different literal value", "It uses interfaces", "It's declared with enum"], 1, "The tag lets TypeScript tell the members apart."],
+  ["Why assign the leftover value to `never` at the end of a switch?", ["To speed it up", "So forgetting a case becomes a compile error", "To return undefined", "It's required syntax"], 1, "Only a fully handled union leaves never."],
+  ["Which utility type makes every property optional?", ["Required", "Partial", "Pick", "Readonly"], 1, "Partial<T>, often used for updates."],
+  ["What does `satisfies` do that an annotation doesn't?", ["Converts the value", "Checks the value against the type while keeping its more specific inferred type", "Makes it readonly", "Checks at run time"], 1, "The value keeps its exact keys and literals."],
+  ["In `T extends (infer E)[] ? E : never`, what is `infer E` for?", ["Declaring a variable", "Capturing the element type so the true branch can use it", "Making E optional", "Importing E"], 1, "infer names a type found by the match."],
+]} />
+
+## Exercises
+
+### 1. A typed reducer
+Write a discriminated union of actions for a to-do list (`add`, `toggle`, `remove`, `clearDone`) and a `reducer(state, action)` with an exhaustive switch. Add a fifth action and watch the compiler point at the reducer.
+
+### 2. Form errors from a type
+Given `type SignUp = { name: string; email: string; age: number }`, write a mapped type `Errors<T>` that has an optional string for every key, and `validate(data: SignUp): Errors<SignUp>`.
+
+### 3. A typed route table
+Use a template literal type to type route paths like `/users/:id/posts/:postId`, then write a conditional type that extracts the parameter names (`"id" | "postId"`). Use it to type a `link(path, params)` function that requires exactly the right params.

@@ -1,0 +1,313 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Generics"
+track: t
+module: t4
+meta: "about 55 minutes · generic functions · type parameters and inference · constraints with extends · keyof and indexed access · generic interfaces and classes · default type parameters · a Result type · a type-safe cache · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A generic is a function or type with a type parameter: a blank that's filled in each time it's used. Generics are how arrays, promises and maps keep track of what they hold, and how you write reusable code that keeps full type information instead of falling back to `any`. You'll build a typed result type and a type-safe cache."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t4-generic" wide caption="A generic function has a type parameter T. Each call fills T in, usually inferred from the arguments, so the same function returns a number for numbers and a string for strings, with no information lost." />
+
+## The problem generics solve
+
+Say you want a function that returns the first item of an array. Without generics you have two bad choices:
+
+```ts
+function firstAny(items: any[]): any { return items[0]; }      // works, but the result is any
+function firstNum(items: number[]): number { return items[0]; } // typed, but only for numbers
+```
+
+A **type parameter**, written in angle brackets, is a variable for types. It links the input type to the output type:
+
+```ts
+function first<T>(items: T[]): T | undefined {
+  return items[0];
+}
+const n = first([1, 2, 3]);      // T is number, so n is number | undefined
+const s = first(["a", "b"]);     // T is string
+```
+
+You rarely write the type argument yourself: TypeScript **infers** `T` from the arguments. You can still pass it explicitly when inference can't work it out, as in `first<string>([])`.
+
+<Ts title="Generic functions">
+
+```ts
+function first<T>(items: T[]): T | undefined {
+  return items[0];
+}
+
+function pair<A, B>(a: A, b: B): [A, B] {      // two type parameters
+  return [a, b];
+}
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string): Record<string, T[]> {
+  const out: Record<string, T[]> = {};
+  for (const item of items) (out[keyOf(item)] ??= []).push(item);
+  return out;
+}
+
+const people = [
+  { name: "Ada", city: "London" },
+  { name: "Grace", city: "New York" },
+  { name: "Alan", city: "London" },
+];
+const byCity = groupBy(people, (p) => p.city);   // p is typed from people
+console.log(first(people)?.name, pair("x", 42), Object.keys(byCity));
+console.log(byCity.London.map((p) => p.name));
+```
+
+</Ts>
+
+## Constraints: extends
+
+Inside a generic function, `T` could be anything, so you can't use any of its properties. A **constraint** says what `T` must at least have:
+
+```ts
+function longest<T extends { length: number }>(a: T, b: T): T {
+  return a.length >= b.length ? a : b;
+}
+longest("apple", "fig");      // string
+longest([1, 2], [1, 2, 3]);   // number[]
+longest(10, 20);              // error: number has no length
+```
+
+The result is still the caller's exact type (a `string`, not `{ length: number }`): that's the advantage over just typing the parameter as `{ length: number }`.
+
+## keyof and indexed access
+
+`keyof T` is the union of `T`'s property names, and `T[K]` is the type of property `K`. Together with generics they type functions that work on any property:
+
+<Ts title="keyof and T[K]" expect="error">
+
+```ts
+type User = { id: number; name: string; admin: boolean };
+type UserKey = keyof User;        // "id" | "name" | "admin"
+
+function getProp<T, K extends keyof T>(obj: T, key: K): T[K] {
+  return obj[key];
+}
+function pluck<T, K extends keyof T>(items: T[], key: K): T[K][] {
+  return items.map((item) => item[key]);
+}
+
+const users: User[] = [
+  { id: 1, name: "Ada", admin: true },
+  { id: 2, name: "Linus", admin: false },
+];
+const id = getProp(users[0], "id");       // number
+const names = pluck(users, "name");       // string[]
+console.log(id, names, pluck(users, "admin"));
+getProp(users[0], "email");               // error: not a key of User
+```
+
+</Ts>
+
+## Generic types, interfaces and classes
+
+Types and interfaces can take parameters too. The standard library is full of them: `Array<T>`, `Promise<T>`, `Map<K, V>`, `Set<T>`, `Record<K, V>`. Your own generic types work the same way, and type parameters can have **defaults**:
+
+```ts
+interface ApiResponse<T, E = string> {
+  data?: T;
+  error?: E;
+}
+type Page<T> = { items: T[]; next?: string };
+const res: ApiResponse<Page<User>> = { data: { items: [] } };
+```
+
+A common pattern is a **Result** type: a function returns either a success with a value or a failure with an error, as plain data, and the caller has to check which before using it.
+
+<Ts title="A Result type">
+
+```ts
+type Result<T, E = Error> =
+  | { ok: true; value: T }
+  | { ok: false; error: E };
+
+function parseJson<T = unknown>(text: string): Result<T> {
+  try {
+    return { ok: true, value: JSON.parse(text) as T };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e : new Error(String(e)) };
+  }
+}
+
+function mapResult<T, U, E>(r: Result<T, E>, fn: (value: T) => U): Result<U, E> {
+  return r.ok ? { ok: true, value: fn(r.value) } : r;
+}
+
+const good = mapResult(parseJson<number[]>("[1, 2, 3]"), (nums) => nums.length);
+const bad = parseJson("{oops");
+for (const r of [good, bad]) {
+  if (r.ok) console.log("value:", r.value);
+  else console.log("failed:", r.error.message);   // TypeScript knows which branch has what
+}
+```
+
+</Ts>
+
+<Callout kind="warn" title="as T is a promise, not a check">
+`JSON.parse(text) as T` tells TypeScript to trust you; nothing checks the data at run time. That's fine inside a function whose callers know what they're parsing, but for data from outside your program, validate it (station T6) before claiming a type.
+</Callout>
+
+## A type-safe cache
+
+Generic classes keep a type parameter for the whole instance. Here's a cache with a time limit: once you create a `Cache<string, User>`, every `get` returns a `User | undefined` and every `set` must store a `User`:
+
+<Ts title="A generic cache class">
+
+```ts
+class Cache<K, V> {
+  #entries = new Map<K, { value: V; expires: number }>();
+  constructor(private ttlMs: number, private now: () => number = Date.now) {}
+
+  set(key: K, value: V): this {
+    this.#entries.set(key, { value, expires: this.now() + this.ttlMs });
+    return this;
+  }
+  get(key: K): V | undefined {
+    const e = this.#entries.get(key);
+    if (!e) return undefined;
+    if (e.expires <= this.now()) { this.#entries.delete(key); return undefined; }
+    return e.value;
+  }
+  async getOrLoad(key: K, load: (key: K) => Promise<V>): Promise<V> {
+    const hit = this.get(key);
+    if (hit !== undefined) return hit;
+    const value = await load(key);
+    this.set(key, value);
+    return value;
+  }
+}
+
+let fakeTime = 0;
+type User = { id: number; name: string };
+const users = new Cache<number, User>(1000, () => fakeTime);
+let loads = 0;
+const load = async (id: number) => { loads++; return { id, name: "user" + id }; };
+
+await users.getOrLoad(1, load);
+await users.getOrLoad(1, load);     // cached
+fakeTime = 1500;                    // time passes: entry expired
+const u = await users.getOrLoad(1, load);
+console.log(u.name.toUpperCase(), "loads:", loads);
+```
+
+</Ts>
+
+## When not to use generics
+
+A type parameter should relate two things: an input to an output, or two inputs to each other. If `T` appears only once, you don't need it: `function log<T>(x: T): void` is just `function log(x: unknown): void`. Start without generics, and add a type parameter when you notice you're losing type information.
+
+## Challenges
+
+<TsCh ask="`last` returns `unknown`, so the two lines that use it don't compile. Make it generic so it returns the last item of any array with the right type (or `undefined` for an empty array), with no type errors.">
+
+```ts
+function last(items: unknown[]): unknown {
+  return items[items.length - 1];
+}
+const total: number = (last([1, 2, 3]) ?? 0) + 1;
+const shout: string = (last(["a", "b"]) ?? "").toUpperCase();
+```
+
+```ts
+function last<T>(items: T[]): T | undefined {
+  return items[items.length - 1];
+}
+const total: number = (last([1, 2, 3]) ?? 0) + 1;
+const shout: string = (last(["a", "b"]) ?? "").toUpperCase();
+```
+
+```js
+return [total, shout, last([]), last([[1], [2]])];
+```
+
+</TsCh>
+
+<TsCh ask="Write `sortBy(items, key)` that returns a new array sorted ascending by the given property, where `key` must be a property name of the items (use ``K extends keyof T``). It must not change the input array.">
+
+```ts
+function sortBy(items, key) {
+  return items.sort((a, b) => a[key] - b[key]);
+}
+```
+
+```ts
+function sortBy<T, K extends keyof T>(items: T[], key: K): T[] {
+  return [...items].sort((a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0));
+}
+```
+
+```js
+const people = [{ name: "Grace", age: 85 }, { name: "Ada", age: 36 }, { name: "Linus", age: 54 }];
+const byAge = sortBy(people, "age").map((p) => p.name);
+const byName = sortBy(people, "name").map((p) => p.name);
+return [byAge, byName, people[0].name];
+```
+
+</TsCh>
+
+<TsCh ask="Write a generic class `TypedStore<T extends { id: string }>` with `add(item: T): void`, `get(id: string): T | undefined`, `update(id: string, changes: Partial&lt;T&gt;): T | undefined` (merges the changes, but never changes the id) and `all(): T[]`.">
+
+```ts
+class TypedStore {
+  items = {};
+  add(item) { this.items[item.id] = item; }
+}
+```
+
+```ts
+class TypedStore<T extends { id: string }> {
+  #items = new Map<string, T>();
+  add(item: T): void { this.#items.set(item.id, item); }
+  get(id: string): T | undefined { return this.#items.get(id); }
+  update(id: string, changes: Partial<T>): T | undefined {
+    const current = this.#items.get(id);
+    if (!current) return undefined;
+    const next = { ...current, ...changes, id: current.id };
+    this.#items.set(id, next);
+    return next;
+  }
+  all(): T[] { return [...this.#items.values()]; }
+}
+```
+
+```js
+const s = new TypedStore();
+s.add({ id: "a", title: "Tea", done: false });
+s.add({ id: "b", title: "Rice", done: false });
+const u = s.update("a", { done: true, id: "zzz" });
+return [u, s.update("x", { done: true }), s.all().map((t) => t.id + ":" + t.done), s.get("b").title];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is T in `function first<T>(items: T[]): T`?", ["A value", "A type parameter, filled in for each call", "The type any", "A class"], 1, "It's a placeholder for a type."],
+  ["How does TypeScript usually decide what T is?", ["You must always write it", "It infers it from the arguments", "It uses unknown", "Randomly"], 1, "Inference fills it from what you pass in."],
+  ["What does `T extends { length: number }` mean?", ["T inherits from a class", "T must have at least a numeric length property", "T is exactly that object type", "T can't have length"], 1, "It's a constraint."],
+  ["For `type U = { id: number; name: string }`, what is `keyof U`?", ["string", "\"id\" | \"name\"", "number | string", "U[]"], 1, "keyof gives the union of property names."],
+  ["When is a type parameter unnecessary?", ["When it links input to output", "When it appears only once in the signature", "When the function is async", "Never"], 1, "If T relates nothing, use unknown instead."],
+]} />
+
+## Exercises
+
+### 1. A typed memoize
+Write `memoize<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R` that caches results by `JSON.stringify(args)`. Check that the memoized version has exactly the same parameter types as the original.
+
+### 2. A generic event queue
+Write `Queue<T>` with `enqueue`, `dequeue`, `peek` and `size`, then a `PriorityQueue<T>` that takes a comparator in its constructor. Use them with numbers and with task objects.
+
+### 3. Result everywhere
+Rewrite a small `fetch`-based function from the Green line so that it returns `Promise<Result<Data>>` instead of throwing, and write a caller that handles both cases. Note what you like and dislike compared with `try`/`catch`.

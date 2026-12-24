@@ -1,0 +1,331 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "TypeScript in real projects"
+track: t
+module: t6
+meta: "about 60 minutes · setting up tsconfig · strict mode options · declaration files and @types · typing untyped code · validating data at run time · migrating JavaScript step by step · JSDoc types · running TypeScript in Node · type-checking in CI · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Knowing the type system is half the job. The other half is the project around it: the tsconfig.json that decides how strict the checker is, types for libraries written in plain JavaScript, checking data that arrives at run time, and moving an existing JavaScript codebase to TypeScript without stopping everything. This last Teal station covers all of it."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t6-project" wide caption="A TypeScript project: tsconfig.json tells the checker which files to read and how strict to be, declaration files describe code that has no types of its own, and the editor, the build and CI all run the same check." />
+
+## tsconfig.json
+
+`npx tsc --init` writes a `tsconfig.json` with every option explained. A sensible starting point for a modern project:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "outDir": "dist",
+    "rootDir": "src"
+  },
+  "include": ["src"]
+}
+```
+
+- **`target`** is the JavaScript version to output; **`lib`** (defaults from target) says which built-in APIs exist, such as `"DOM"` for browser code.
+- **`module`** and **`moduleResolution`** decide how imports are written and found: `"NodeNext"` for Node, `"Bundler"` when Vite or another bundler builds your code (station P3). With a bundler you usually also set `"noEmit": true`: the bundler writes the JavaScript and `tsc` only checks.
+- **`strict`** turns on a family of checks; always start with it on. `noUncheckedIndexedAccess` goes further and makes `arr[i]` and `record[key]` possibly `undefined`, which they really can be.
+- **`skipLibCheck`** skips checking other people's declaration files, which speeds things up and avoids errors you can't fix.
+
+## Strict mode and null
+
+The most valuable strict option is `strictNullChecks`: `null` and `undefined` are their own types, so anything that might be missing has to be handled. Most real bugs it finds look like this:
+
+<Ts title="What strict mode catches" expect="error">
+
+```ts
+type Order = { id: string; items: { sku: string; qty: number }[]; coupon?: string };
+
+const orders: Order[] = [{ id: "A1", items: [{ sku: "tea", qty: 2 }] }];
+
+function findOrder(id: string) {
+  return orders.find((o) => o.id === id);         // Order | undefined
+}
+
+const order = findOrder("B7");
+console.log(order.items.length);                  // error: order is possibly undefined
+console.log(order?.coupon.toUpperCase());         // error: coupon is possibly undefined
+
+// fixed versions:
+const found = findOrder("A1");
+if (found) console.log(found.items.length, found.coupon?.toUpperCase() ?? "no coupon");
+```
+
+</Ts>
+
+Both marked lines crash when the code runs; strict mode found them by reading it.
+
+## Declaration files and @types
+
+A **declaration file** (`.d.ts`) holds only types: it describes JavaScript that exists somewhere else. They come from three places:
+
+1. **Bundled with the package.** Most modern libraries ship their own (look for `"types"` in their `package.json`).
+2. **DefinitelyTyped.** For popular libraries written in JavaScript, the community publishes types as `@types/name`: `npm install -D @types/express`. Node's own APIs come from `@types/node`.
+3. **Written by you**, for a small library with no types, or for globals a script tag adds:
+
+```ts
+// src/types/tiny-slugify.d.ts
+declare module "tiny-slugify" {
+  export default function slugify(text: string, options?: { separator?: string }): string;
+}
+
+// src/types/globals.d.ts
+declare global {
+  interface Window { analytics?: { track(event: string, data?: Record<string, unknown>): void } }
+}
+export {};
+```
+
+If you're in a hurry, `declare module "tiny-slugify";` alone makes every import from it `any`. It works, but write real types when you have a minute.
+
+## Validating data at run time
+
+Types are erased (station T1), so they can't check a JSON response, a form, a file or an environment variable. At the edges of your program, **validate** the data, and let the validator's result carry the type. In real projects a library such as Zod or Valibot does this: you write a schema once and get both the check and the type. The idea is simple enough to write yourself:
+
+<Ts title="Parse, don't trust">
+
+```ts
+type Check<T> = (value: unknown, path: string) => T;
+
+const str: Check<string> = (v, path) => {
+  if (typeof v !== "string") throw new TypeError(`${path} should be a string`);
+  return v;
+};
+const num: Check<number> = (v, path) => {
+  if (typeof v !== "number" || Number.isNaN(v)) throw new TypeError(`${path} should be a number`);
+  return v;
+};
+function object<T>(shape: { [K in keyof T]: Check<T[K]> }): Check<T> {
+  return (v, path) => {
+    if (typeof v !== "object" || v === null) throw new TypeError(`${path} should be an object`);
+    const out = {} as T;
+    for (const key in shape) out[key] = shape[key]((v as Record<string, unknown>)[key], `${path}.${key}`);
+    return out;
+  };
+}
+function array<T>(item: Check<T>): Check<T[]> {
+  return (v, path) => {
+    if (!Array.isArray(v)) throw new TypeError(`${path} should be an array`);
+    return v.map((x, i) => item(x, `${path}[${i}]`));
+  };
+}
+
+const parseProducts = array(object({ id: str, name: str, price: num }));
+type Product = ReturnType<typeof parseProducts>[number];   // the type comes from the validator
+
+const goodJson = '[{"id":"p1","name":"Tea","price":3.5}]';
+const badJson = '[{"id":"p1","name":"Tea","price":"3.5"}]';
+const products: Product[] = parseProducts(JSON.parse(goodJson), "products");
+console.log(products[0].price + 1);
+try { parseProducts(JSON.parse(badJson), "products"); }
+catch (e) { console.log("rejected:", (e as Error).message); }
+```
+
+</Ts>
+
+## Migrating a JavaScript project
+
+You don't have to convert everything at once. A gradual path that works on real codebases:
+
+1. **Add TypeScript without changing code.** Install it, add a `tsconfig.json` with `"allowJs": true` and `"checkJs": false`, and make the build work. Nothing breaks.
+2. **Check JavaScript files with JSDoc.** Turn on `checkJs` (or put `// @ts-check` at the top of single files) and add JSDoc comments where TypeScript asks. JSDoc types are real types, checked just like TypeScript:
+
+```js
+// @ts-check
+/**
+ * @param {{ name: string; price: number }[]} items
+ * @param {number} [discount] optional, from 0 to 1
+ * @returns {number}
+ */
+export function total(items, discount = 0) {
+  return items.reduce((sum, i) => sum + i.price, 0) * (1 - discount);
+}
+```
+
+3. **Rename files one at a time**, starting with the ones nothing else imports (utilities, models), then working inwards. Fix errors as you go; `// @ts-expect-error` with a reason marks the few you must leave for later, and it fails once the error is gone so you don't forget it.
+<Ts title="@ts-expect-error keeps you honest" expect="error">
+
+```ts
+function parseQty(input: string): number {
+  return Number.parseInt(input, 10);
+}
+
+// Old code still passes numbers. Mark it, with a reason, until it's fixed:
+// @ts-expect-error: cart.js passes numbers; fix when cart.js becomes TypeScript
+console.log(parseQty(3));
+
+// Once a line has no error any more, the directive itself becomes the error,
+// so stale markers can't pile up:
+// @ts-expect-error
+console.log(parseQty("7"));
+```
+
+</Ts>
+
+4. **Tighten.** Start with `strict: false` if you must, then switch on `strict` and the extra options one at a time, fixing errors in batches. Track the number of errors and `any`s going down.
+
+Some projects stop at step 2 on purpose: JSDoc gives most of TypeScript's checking with no build step at all.
+
+## Running TypeScript in Node
+
+- **Type stripping.** Current Node versions run `.ts` files directly (`node app.ts`): they remove the type annotations and run what's left. This works only for **erasable** syntax, so avoid `enum`, `namespace` and constructor parameter properties in that code (use unions of literals, modules and ordinary properties instead), and set `"erasableSyntaxOnly": true` in `tsconfig.json` so the checker warns you.
+- **Compile first** with `tsc` into `dist/` and run the JavaScript, which is still the most common way to ship a library or server.
+- **tsx** (`npx tsx app.ts`) runs TypeScript with every feature, using a fast compiler, handy for scripts.
+
+None of these check types: they all strip or compile without checking. Run `tsc --noEmit` separately.
+
+## Type-checking in CI
+
+The checker only protects you if it runs. Add scripts to `package.json`:
+
+```json
+{
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run lint && npm test"
+  }
+}
+```
+
+and run `npm run check` in CI (station P5) on every pull request, so code with type errors can't be merged. Editors show errors as you type, but CI is what makes sure nobody skips them.
+
+<Callout kind="tip" title="Typing third-party code">
+When a library's types are wrong or too loose, don't scatter `as` across your code. Wrap the library in one small module of your own with good types, validate what it returns if you must, and import your wrapper everywhere else.
+</Callout>
+
+## Challenges
+
+<TsCh ask="Strict mode reports errors in this code. Fix them by handling the missing cases (no `!`, `any` or `as`): `priceOf` returns `null` for an unknown product, and `label` shows `Tea: 3.50` or `Unknown product`.">
+
+```ts
+const prices: Record<string, number | undefined> = { tea: 3.5, rice: 2 };
+
+function priceOf(sku: string): number | null {
+  return prices[sku];
+}
+function label(sku: string): string {
+  const price = priceOf(sku);
+  return `${sku[0].toUpperCase() + sku.slice(1)}: ${price.toFixed(2)}`;
+}
+```
+
+```ts
+const prices: Record<string, number | undefined> = { tea: 3.5, rice: 2 };
+
+function priceOf(sku: string): number | null {
+  return prices[sku] ?? null;
+}
+function label(sku: string): string {
+  const price = priceOf(sku);
+  if (price === null) return "Unknown product";
+  return `${sku.charAt(0).toUpperCase() + sku.slice(1)}: ${price.toFixed(2)}`;
+}
+```
+
+```js
+return [label("tea"), label("rice"), label("oil"), priceOf("oil")];
+```
+
+</TsCh>
+
+<TsCh ask="`legacy` is an untyped object from an old script. Write a typed wrapper: a `type Weather = { city: string; tempC: number }` and `getWeather(city: string): Weather | null`, which calls `legacy.lookup(city)` and returns null when the result is missing or its fields have the wrong types. Treat the legacy result as `unknown`.">
+
+```ts
+const legacy: any = {
+  lookup(city: string) {
+    return ({ dhaka: { city: "Dhaka", tempC: 31 }, oslo: { city: "Oslo", tempC: "cold" } } as any)[city.toLowerCase()];
+  },
+};
+
+function getWeather(city) {
+  return legacy.lookup(city);
+}
+```
+
+```ts
+const legacy: any = {
+  lookup(city: string) {
+    return ({ dhaka: { city: "Dhaka", tempC: 31 }, oslo: { city: "Oslo", tempC: "cold" } } as any)[city.toLowerCase()];
+  },
+};
+
+type Weather = { city: string; tempC: number };
+
+function getWeather(city: string): Weather | null {
+  const raw: unknown = legacy.lookup(city);
+  if (typeof raw !== "object" || raw === null) return null;
+  if (!("city" in raw) || !("tempC" in raw)) return null;
+  if (typeof raw.city !== "string" || typeof raw.tempC !== "number") return null;
+  return { city: raw.city, tempC: raw.tempC };
+}
+```
+
+```js
+return [getWeather("Dhaka"), getWeather("Oslo"), getWeather("Lima")];
+```
+
+</TsCh>
+
+<TsCh ask="This code uses an `enum`, which isn't erasable, so Node's type stripping can't run it. Replace the enum with an `as const` object plus a union type `Level` derived from it, keeping `log` working the same way. A bonus of the union: callers can now pass plain strings such as `&quot;warn&quot;`, which an enum rejects.">
+
+```ts
+enum Level { Info = "info", Warn = "warn", Error = "error" }
+
+function log(level: Level, msg: string): string {
+  return `[${level.toUpperCase()}] ${msg}`;
+}
+const lines = [log(Level.Info, "start"), log(Level.Error, "disk full"), log("warn", "low memory")];
+```
+
+```ts
+const Level = { Info: "info", Warn: "warn", Error: "error" } as const;
+type Level = (typeof Level)[keyof typeof Level];
+
+function log(level: Level, msg: string): string {
+  return `[${level.toUpperCase()}] ${msg}`;
+}
+const lines = [log(Level.Info, "start"), log(Level.Error, "disk full"), log("warn", "low memory")];
+```
+
+```js
+return [lines, Object.values(Level)];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `strictNullChecks` change?", ["Makes null illegal", "Makes null and undefined separate types you must handle", "Removes undefined from JavaScript", "Nothing at compile time"], 1, "It's the strict option that finds the most bugs."],
+  ["Where do types for a popular JavaScript-only library usually come from?", ["You can't get them", "@types packages from DefinitelyTyped", "The browser", "tsc writes them automatically"], 1, "For example, npm install -D @types/express."],
+  ["Why validate JSON from an API even in a TypeScript project?", ["TypeScript is slow", "Types are erased, so nothing checks real data at run time", "JSON.parse throws on valid data", "To satisfy the linter"], 1, "Validate at the edges, then trust the types inside."],
+  ["Which of these can't Node's type stripping run?", ["Type annotations", "Interfaces", "An enum", "Generic functions"], 2, "Enums generate code, so they're not erasable."],
+  ["What does `tsc --noEmit` do?", ["Deletes output", "Type-checks without writing JavaScript", "Runs the program", "Builds faster output"], 1, "Ideal for editors with a bundler and for CI."],
+]} />
+
+## Exercises
+
+### 1. Migrate a small project to strict TypeScript
+Take one of your earlier projects (the weather app from the Green line, or the to-do app from the Orange line). Follow the four migration steps on this page: allowJs, JSDoc with `// @ts-check`, renaming files one by one, then `strict`. Keep a note of each real bug the checker found.
+
+### 2. Validation with a schema library
+Install Zod (or Valibot) in a small project, write a schema for an API response, and use `z.infer<typeof schema>` as your type. Compare it with the hand-written validator on this page.
+
+### 3. A CI check
+Add `typecheck`, `lint` and `test` scripts to a project and a GitHub Actions workflow that runs them on every push. Push a commit with a type error and confirm that the workflow fails.

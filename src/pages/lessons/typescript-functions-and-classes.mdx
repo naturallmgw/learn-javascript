@@ -1,0 +1,329 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Functions and classes in TypeScript"
+track: t
+module: t3
+meta: "about 55 minutes · typing parameters and returns · optional, default and rest parameters · function types · overloads · void and never · classes with access modifiers · readonly and parameter properties · abstract classes · implementing interfaces · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Functions and classes are where types pay off most: they're the contracts between parts of your program. This station shows how to type parameters, return values and callbacks, how TypeScript adds access control and abstract classes on top of JavaScript classes, and finishes with a typed event emitter where the compiler checks every event name and its data."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t3-signature" wide caption="A function's type is its contract: what each parameter must be, which ones can be left out, and what comes back. Callers get checked against it, and so does the function's own body." />
+
+## Parameters and return types
+
+Annotate every parameter; TypeScript can't infer them because it can't see the callers. Return types are inferred, but writing them on exported functions is good practice: it documents the contract and makes TypeScript check that every `return` matches.
+
+```ts
+function area(width: number, height: number): number {
+  return width * height;
+}
+```
+
+- **Optional** parameters get a `?` and become `type | undefined`. They must come after required ones.
+- **Default** values make a parameter optional and give TypeScript its type: `function greet(name: string, greeting = "Hello")`.
+- **Rest** parameters are arrays: `function sum(...values: number[])`.
+- **Destructured** parameters are typed as a whole object: `function draw({ x, y }: { x: number; y: number })`.
+
+## Function types and callbacks
+
+A function type is written like an arrow: `(a: number, b: number) => number`. Use it for callbacks and for variables that hold functions. When you pass an inline callback where a function type is expected, its parameters are typed automatically (**contextual typing**):
+
+<Ts title="Function types and contextual typing">
+
+```ts
+type Comparator<T> = (a: T, b: T) => number;
+type Handler = (event: { type: string; at: number }) => void;
+
+const byLength: Comparator<string> = (a, b) => a.length - b.length; // a and b are strings
+
+function onEvent(handler: Handler) {
+  handler({ type: "click", at: 12 });
+}
+onEvent((e) => console.log(e.type.toUpperCase(), e.at));   // e is typed for you
+
+function applyTwice(fn: (x: number) => number, value: number): number {
+  return fn(fn(value));
+}
+console.log(["kiwi", "fig", "banana"].toSorted(byLength), applyTwice((n) => n * 3, 2));
+
+// optional, default and rest parameters
+function makeTag(name: string, attrs: Record<string, string> = {}, ...children: string[]): string {
+  const a = Object.entries(attrs).map(([k, v]) => ` ${k}="${v}"`).join("");
+  return `<${name}${a}>${children.join("")}</${name}>`;
+}
+console.log(makeTag("p", { class: "note" }, "Hello, ", "world"));
+```
+
+</Ts>
+
+## void and never
+
+- **`void`** is the return type of a function that doesn't return a useful value. A callback typed as returning `void` may still return something; the caller just promises not to use it, which is why `array.forEach(x => list.push(x))` is fine.
+- **`never`** is the return type of a function that **never returns**: it always throws or loops forever. It's also the type of a value that "can't exist", which station T5 uses for exhaustive checks.
+
+```ts
+function fail(message: string): never {
+  throw new Error(message);
+}
+```
+
+## Overloads
+
+Sometimes a function's return type depends on what you pass in. **Overloads** list several signatures, followed by one implementation that handles them all. Callers see only the overload signatures:
+
+```ts
+function parse(input: string): number;
+function parse(input: string[]): number[];
+function parse(input: string | string[]): number | number[] {
+  return Array.isArray(input) ? input.map(Number) : Number(input);
+}
+const one = parse("42");          // number
+const many = parse(["1", "2"]);   // number[]
+```
+
+Often a union parameter or a generic (station T4) is simpler; reach for overloads when the link between input and output really matters to callers.
+
+## Classes
+
+TypeScript classes are JavaScript classes (station B8) with types added: declare each property's type, and TypeScript checks that the constructor sets it. On top, TypeScript adds:
+
+- **Access modifiers**: `public` (the default), `private` (only inside the class) and `protected` (inside the class and subclasses). They're checked at compile time only; JavaScript's own `#private` fields are private at run time too. Prefer `#` for real privacy.
+- **`readonly`** properties, which can only be set in the constructor.
+- **Parameter properties**: writing a modifier before a constructor parameter declares and assigns the property in one go.
+- **`override`**, which marks methods that replace a parent's method, so a typo or a removed parent method becomes an error.
+
+<Ts title="A typed class" expect="error">
+
+```ts
+class BankAccount {
+  #balance = 0;                                   // truly private (JavaScript)
+  private history: string[] = [];                 // private to TypeScript only
+  readonly createdAt = new Date(0);
+
+  constructor(public readonly owner: string, private limit: number = 500) {} // parameter properties
+
+  deposit(amount: number): this {                  // returning this allows chaining
+    if (amount <= 0) throw new RangeError("Deposit must be positive");
+    this.#balance += amount;
+    this.history.push(`+${amount}`);
+    return this;
+  }
+  withdraw(amount: number): boolean {
+    if (amount > this.#balance + this.limit) return false;
+    this.#balance -= amount;
+    this.history.push(`-${amount}`);
+    return true;
+  }
+  get balance(): number { return this.#balance; }
+}
+
+const acct = new BankAccount("Ada").deposit(100).deposit(50);
+console.log(acct.owner, acct.balance, acct.withdraw(1000));
+acct.owner = "Eve";            // error: readonly
+acct.history.push("+1000000"); // error: private
+```
+
+</Ts>
+
+## Interfaces and abstract classes
+
+A class can promise to have the shape of an interface with `implements`. It's a check only: the class must provide every member, and nothing else changes. Because TypeScript is structural, objects that never mention the interface fit too.
+
+An **abstract class** is a base class that can't be created directly and can declare `abstract` methods that subclasses must implement, while sharing real code among them:
+
+<Ts title="implements and abstract">
+
+```ts
+interface Shape {
+  area(): number;
+  describe(): string;
+}
+
+abstract class BaseShape implements Shape {
+  abstract area(): number;                     // subclasses must write this
+  describe(): string {                         // shared code
+    return `${this.constructor.name} with area ${this.area().toFixed(2)}`;
+  }
+}
+
+class Circle extends BaseShape {
+  constructor(private r: number) { super(); }
+  area() { return Math.PI * this.r ** 2; }
+}
+class Rect extends BaseShape {
+  constructor(private w: number, private h: number) { super(); }
+  area() { return this.w * this.h; }
+  override describe() { return "Rectangle: " + super.describe(); }
+}
+
+const shapes: Shape[] = [new Circle(1), new Rect(2, 3), { area: () => 4, describe: () => "a plain object that fits" }];
+shapes.forEach((s) => console.log(s.describe()));
+```
+
+</Ts>
+
+## A typed event emitter
+
+Here's where function types, generics (previewed; station T4) and `keyof` come together: an emitter where each event name has its own data type. Misspell an event, or send the wrong data, and the compiler complains:
+
+<Ts title="A typed event emitter" expect="error">
+
+```ts
+type Events = {
+  login: { user: string };
+  logout: undefined;
+  message: { from: string; text: string };
+};
+
+class Emitter<E extends Record<string, unknown>> {
+  private handlers: { [K in keyof E]?: Array<(data: E[K]) => void> } = {};
+
+  on<K extends keyof E>(event: K, fn: (data: E[K]) => void): () => void {
+    (this.handlers[event] ??= []).push(fn);
+    return () => { this.handlers[event] = this.handlers[event]?.filter((h) => h !== fn); };
+  }
+  emit<K extends keyof E>(event: K, data: E[K]): void {
+    this.handlers[event]?.forEach((fn) => fn(data));
+  }
+}
+
+const bus = new Emitter<Events>();
+bus.on("message", (m) => console.log(`${m.from}: ${m.text}`));   // m is typed
+bus.on("login", ({ user }) => console.log("welcome", user));
+bus.emit("message", { from: "Ada", text: "hi" });
+bus.emit("login", { user: "Grace" });
+bus.emit("logni", { user: "x" });            // error: no such event
+bus.emit("message", { from: "Ada" });        // error: text is missing
+```
+
+</Ts>
+
+<Callout kind="tip" title="this in callbacks">
+Passing a method as a callback (`button.addEventListener("click", this.save)`) loses `this` (station B3). TypeScript can catch some cases if you declare `this` types, but the simple fix is an arrow function property (`save = () => { … }`) or `.bind(this)`.
+</Callout>
+
+## Challenges
+
+<TsCh ask="Type `retry` so the file has no errors: it takes an async function returning a value of some type, a number of attempts (optional, default 3), and returns a promise of that same type. Use a generic type parameter ``<T>``. The check calls it with a flaky function.">
+
+```ts
+async function retry(fn, attempts = 3) {
+  let lastError;
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(); } catch (e) { lastError = e; }
+  }
+  throw lastError;
+}
+```
+
+```ts
+async function retry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(); } catch (e) { lastError = e; }
+  }
+  throw lastError;
+}
+```
+
+```js
+let calls = 0;
+const flaky = async () => { calls++; if (calls < 3) throw new Error("try again"); return "ok on try " + calls; };
+const result = await retry(flaky);
+let failed = "";
+try { await retry(async () => { throw new Error("never"); }, 2); } catch (e) { failed = e.message; }
+return [result, failed];
+```
+
+</TsCh>
+
+<TsCh ask="Write a class `Stack` of numbers with a private array (use a `#` field), `push(n: number): this` (so calls can chain), `pop(): number | undefined`, a `size` getter, and `peek(): number | undefined`. No type errors allowed.">
+
+```ts
+class Stack {
+  items = [];
+  push(n) { this.items.push(n); }
+  pop() { return this.items.pop(); }
+}
+```
+
+```ts
+class Stack {
+  #items: number[] = [];
+  push(n: number): this { this.#items.push(n); return this; }
+  pop(): number | undefined { return this.#items.pop(); }
+  peek(): number | undefined { return this.#items.at(-1); }
+  get size(): number { return this.#items.length; }
+}
+```
+
+```js
+const s = new Stack().push(1).push(2).push(3);
+const out = [s.size, s.pop(), s.peek(), s.size, "items" in s];
+s.pop(); s.pop();
+out.push(s.pop(), s.size);
+return out;
+```
+
+</TsCh>
+
+<TsCh ask="Make `Logger` an abstract class with an abstract method `write(line: string): void` and a normal method `log(level: &quot;info&quot; | &quot;error&quot;, msg: string)` that calls `write` with `[INFO] msg` or `[ERROR] msg`. Then write `MemoryLogger extends Logger` that keeps the lines in a public `lines: string[]`.">
+
+```ts
+class Logger {
+  log(level, msg) { this.write(`[${level}] ${msg}`); }
+}
+class MemoryLogger extends Logger {
+  lines = [];
+}
+```
+
+```ts
+abstract class Logger {
+  abstract write(line: string): void;
+  log(level: "info" | "error", msg: string): void {
+    this.write(`[${level.toUpperCase()}] ${msg}`);
+  }
+}
+class MemoryLogger extends Logger {
+  lines: string[] = [];
+  write(line: string): void { this.lines.push(line); }
+}
+```
+
+```js
+const m = new MemoryLogger();
+m.log("info", "started");
+m.log("error", "disk full");
+return [m.lines, m instanceof Logger];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where must optional parameters go?", ["First", "After the required ones", "Anywhere", "Only in arrow functions"], 1, "A required parameter can't follow an optional one."],
+  ["What is `never` the return type of?", ["A function that returns nothing useful", "A function that never returns normally, because it always throws", "An async function", "A constructor"], 1, "void is for functions that finish without a useful value."],
+  ["What does `constructor(private name: string)` do?", ["Declares a private parameter only", "Declares a private property name and assigns the argument to it", "Makes the class private", "Nothing at run time or compile time"], 1, "That's a parameter property."],
+  ["What's the difference between `private x` and `#x`?", ["None", "private is checked only by TypeScript; #x is private at run time too", "#x is only for methods", "private is faster"], 1, "TypeScript's private disappears when the types are erased."],
+  ["What does `implements Shape` add to a class?", ["Shape's methods", "A compile-time check that the class has Shape's members", "Run-time type checks", "A parent class"], 1, "It's only a check; nothing is inherited."],
+]} />
+
+## Exercises
+
+### 1. A typed event emitter
+Extend the emitter from this page with `once(event, fn)` and `off(event, fn)`, keeping full typing. Then build a tiny chat model on top of it with `join`, `leave` and `message` events, and check that every misuse you try is caught.
+
+### 2. Overloads or generics?
+Write `first(value)` that returns the first character of a string or the first item of an array, typed so that `first("abc")` is `string` and `first([1, 2])` is `number`. Do it twice: once with overloads and once with a generic, and compare.
+
+### 3. Shapes with an abstract base
+Add `Triangle` and `Square` (a `Rect` subclass) to the shapes example, then write `largest(shapes: Shape[]): Shape | undefined`. Make sure a forgotten `area()` in a new subclass is a compile error.

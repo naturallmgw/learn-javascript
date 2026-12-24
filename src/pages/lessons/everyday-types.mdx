@@ -1,0 +1,330 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Everyday types"
+track: t
+module: t2
+meta: "about 55 minutes · primitives · arrays and tuples · object types · optional and readonly properties · union and literal types · narrowing with typeof, in and equality · type aliases and interfaces · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Most TypeScript you'll ever write uses a small set of types: primitives, arrays, objects, and unions of them. This station covers them all, plus narrowing, the way TypeScript follows your if statements to know exactly what a value is. You'll finish by modelling a shop's products and orders so that the compiler rejects impossible data."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t2-narrow" wide caption="A union type lists the kinds of value something can be. Checks such as typeof narrow it: inside each branch, TypeScript knows which kind you have and only allows what's valid for it." />
+
+## Primitives
+
+The JavaScript primitives (station R2) each have a type with the same name in lower case: `string`, `number`, `boolean`, `bigint`, `symbol`, `null` and `undefined`. (The capitalised `String`, `Number` and `Boolean` are wrapper objects; don't use them as types.)
+
+```ts
+const title: string = "Dune";
+const pages: number = 412;      // whole numbers and decimals are both number
+const inStock: boolean = true;
+const isbn: bigint = 9780441013593n;
+```
+
+## Arrays and tuples
+
+An array type is written `string[]` (or `Array<string>`). A **tuple** is an array with a fixed length where each position has its own type, like the pair a function returns:
+
+```ts
+const tags: string[] = ["sci-fi", "classic"];
+const scores: Array<number> = [9, 7, 10];
+const point: [number, number] = [3, 4];
+const entry: [name: string, age: number] = ["Ada", 36];   // labelled positions
+const [label, value] = entry;                             // label: string, value: number
+```
+
+`readonly string[]` (or `ReadonlyArray<string>`) is an array you can't change: no `push`, no assignment to indexes. It's good for parameters you promise not to modify.
+
+## Object types
+
+Describe an object's shape by listing its properties:
+
+```ts
+let book: { title: string; pages: number; subtitle?: string; readonly isbn: string };
+```
+
+- `subtitle?` is **optional**: it may be missing, so its type is `string | undefined` and you must check before using it.
+- `readonly isbn` can be set when the object is created but not changed later.
+- An object type is **structural**: any object with the right properties fits, whatever created it. There's no need to "implement" anything.
+
+When you write an object literal straight into a typed place, TypeScript also checks for **extra** properties, because they're usually typos.
+
+## Type aliases and interfaces
+
+Writing object types inline gets repetitive. Name them with a **type alias** or an **interface**:
+
+```ts
+type Book = {
+  title: string;
+  pages: number;
+  subtitle?: string;
+};
+
+interface Author {
+  name: string;
+  born: number;
+}
+interface Novelist extends Author {   // interfaces can extend others
+  books: Book[];
+}
+```
+
+The two are almost interchangeable for object shapes. Differences: `type` can name **any** type (unions, tuples, primitives), while an `interface` can only describe objects but can be **extended** with `extends` and **merged** by declaring it twice (useful for adding to library types). A common rule of thumb: use `interface` for object shapes and `type` for everything else, and be consistent within a project.
+
+<Ts title="Objects, optional and readonly properties" expect="error">
+
+```ts
+interface Product {
+  readonly id: number;
+  name: string;
+  price: number;
+  tags: string[];
+  discount?: number;           // optional
+}
+
+const lamp: Product = { id: 1, name: "Desk lamp", price: 24.5, tags: ["home"] };
+lamp.price = 22;               // fine
+lamp.id = 2;                   // error: readonly
+const typo: Product = { id: 3, name: "Mug", price: 6, tags: [], colour: "red" }; // error: extra property
+
+function finalPrice(p: Product): number {
+  // p.discount might be undefined, so give it a default
+  return p.price * (1 - (p.discount ?? 0));
+}
+console.log(finalPrice(lamp), finalPrice({ ...lamp, discount: 0.1 }));
+```
+
+</Ts>
+
+## Union and literal types
+
+A **union** `A | B` means "either an A or a B". A **literal type** is one exact value: `"small"`, `42`, `true`. Unions of literals make excellent enumerations, and they catch typos that plain `string` can't:
+
+```ts
+type Size = "small" | "medium" | "large";
+type Id = string | number;
+type MaybeUser = User | null;
+
+let size: Size = "medium";
+size = "huge";      // error: "huge" isn't one of the three
+```
+
+With a union, you can only use what **every** member supports. A `string | number` has `toString()`, but not `toUpperCase()`, until you narrow it.
+
+## Narrowing
+
+TypeScript follows your code's checks and **narrows** a union to the members that are still possible in each branch. Any check you'd naturally write works:
+
+- `typeof x === "string"` for primitives.
+- `x === null`, `x !== undefined`, or truthiness (`if (x)`) to rule out null and undefined.
+- `"swim" in animal` to check for a property.
+- `x instanceof Date` for classes.
+- `Array.isArray(x)` for arrays.
+- Equality with a literal: `if (size === "large")`.
+
+<Ts title="Narrowing in action">
+
+```ts
+type Id = string | number;
+
+function describe(id: Id): string {
+  if (typeof id === "string") {
+    return `text id ${id.toUpperCase()}`;     // id: string here
+  }
+  return `number id ${id.toFixed(0)}`;        // id: number here
+}
+
+function lengthOf(x: string | string[] | null): number {
+  if (x === null) return 0;                    // x: string | string[]
+  if (Array.isArray(x)) return x.length;       // x: string[]
+  return x.length;                             // x: string
+}
+
+type Fish = { swim: () => string };
+type Bird = { fly: () => string };
+function move(a: Fish | Bird) {
+  return "swim" in a ? a.swim() : a.fly();
+}
+
+console.log(describe("ab-12"), describe(42), lengthOf(["a", "b"]), lengthOf(null));
+console.log(move({ swim: () => "splash" }), move({ fly: () => "flap" }));
+```
+
+</Ts>
+
+### Type guards
+
+When the check is more complicated, write a function whose return type is a **type predicate** `value is Type`. Callers then get narrowing from it:
+
+```ts
+function isProduct(x: unknown): x is Product {
+  return typeof x === "object" && x !== null && "price" in x && typeof x.price === "number";
+}
+const data: unknown = JSON.parse(text);
+if (isProduct(data)) console.log(data.price);   // data: Product here
+```
+
+## Null and undefined
+
+Under `strict` mode (`strictNullChecks`), `null` and `undefined` aren't secretly allowed everywhere: a `string` is always a string. If something can be missing, say so with `string | null` or an optional property, and TypeScript makes you handle it. Optional chaining `?.` and `??` (station K1) narrow naturally. The **non-null assertion** `x!` tells TypeScript "trust me, it isn't null": use it sparingly, because if you're wrong it crashes at run time.
+
+<Ts title="Making missing values explicit" expect="error">
+
+```ts
+interface User { name: string; email?: string; manager: User | null }
+
+function contactLine(u: User): string {
+  const email = u.email.toLowerCase();                    // error: email might be undefined
+  return `${u.name} <${email}>`;
+}
+
+function safeContactLine(u: User): string {
+  const email = u.email?.toLowerCase() ?? "no email";     // handled
+  const boss = u.manager?.name ?? "nobody";
+  return `${u.name} <${email}>, reports to ${boss}`;
+}
+
+const grace: User = { name: "Grace", manager: null };
+const ada: User = { name: "Ada", email: "ADA@EXAMPLE.COM", manager: grace };
+console.log(safeContactLine(ada));
+console.log(safeContactLine(grace));
+```
+
+</Ts>
+
+## Enums, and why you may not need them
+
+TypeScript has an `enum` keyword (`enum Size { Small, Medium, Large }`), one of its few features that produces JavaScript at run time. Many teams prefer unions of string literals, which need no extra code and work with Node's type stripping, or an `as const` object when you also want the values at run time:
+
+```ts
+const Sizes = ["small", "medium", "large"] as const;
+type Size = (typeof Sizes)[number];   // "small" | "medium" | "large"
+```
+
+<Callout kind="note" title="Types are sets of values">
+A helpful way to think: a type is the **set** of values it allows. `string` is every string; `"small"` is a set of one; `"small" | "large"` is a set of two. `A | B` is the union of the sets, and narrowing removes values from the set. `unknown` is every value, and `never` is the empty set.
+</Callout>
+
+## Challenges
+
+<TsCh ask="Model a shop: write a type `Size` that only allows `S`, `M` and `L`; an interface `Product` with a readonly numeric `id`, a `name`, a `price` and an optional `sizes` array of `Size`; and fix the data so the file has no type errors. `labels` must then return the names with their sizes.">
+
+```ts
+type Size = string;
+interface Product { id: number; name: string; price: number }
+
+const products: Product[] = [
+  { id: 1, name: "T-shirt", price: 12, sizes: ["S", "M", "XL"] },
+  { id: 2, name: "Mug", price: "6" },
+];
+
+function labels(list: Product[]): string[] {
+  return list.map((p) => p.sizes ? `${p.name} (${p.sizes.join("/")})` : p.name);
+}
+```
+
+```ts
+type Size = "S" | "M" | "L";
+interface Product { readonly id: number; name: string; price: number; sizes?: Size[] }
+
+const products: Product[] = [
+  { id: 1, name: "T-shirt", price: 12, sizes: ["S", "M", "L"] },
+  { id: 2, name: "Mug", price: 6 },
+];
+
+function labels(list: Product[]): string[] {
+  return list.map((p) => p.sizes ? `${p.name} (${p.sizes.join("/")})` : p.name);
+}
+```
+
+```js
+return labels(products);
+```
+
+</TsCh>
+
+<TsCh ask="Write `format(value: string | number | Date | null): string` that returns the string unchanged, a number with two decimals, a date as its `toISOString()` cut to the first 10 characters, and `—` for null, using narrowing. No `any`, no `as`.">
+
+```ts
+function format(value: string | number | Date | null): string {
+  return value.toString();
+}
+```
+
+```ts
+function format(value: string | number | Date | null): string {
+  if (value === null) return "—";
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return value.toFixed(2);
+  return value.toISOString().slice(0, 10);
+}
+```
+
+```js
+return [format("hi"), format(3), format(new Date(Date.UTC(2026, 11, 24))), format(null)];
+```
+
+</TsCh>
+
+<TsCh ask="Write a type guard `isOrder(x: unknown): x is Order` for ``interface Order { id: string; items: string[]; paid: boolean }``, checking every field (items must be an array of strings). Use it in `countPaid(data: unknown[])` to count valid, paid orders.">
+
+```ts
+interface Order { id: string; items: string[]; paid: boolean }
+
+function isOrder(x: unknown): x is Order {
+  return true;
+}
+function countPaid(data: unknown[]): number {
+  return data.filter((d) => isOrder(d) && d.paid).length;
+}
+```
+
+```ts
+interface Order { id: string; items: string[]; paid: boolean }
+
+function isOrder(x: unknown): x is Order {
+  if (typeof x !== "object" || x === null) return false;
+  const o = x as Record<string, unknown>;
+  return typeof o.id === "string" && typeof o.paid === "boolean"
+    && Array.isArray(o.items) && o.items.every((i) => typeof i === "string");
+}
+function countPaid(data: unknown[]): number {
+  return data.filter((d) => isOrder(d) && d.paid).length;
+}
+```
+
+```js
+return [
+  countPaid([{ id: "a", items: ["x"], paid: true }, { id: "b", items: [], paid: false }, { id: "c", items: [1], paid: true }, null, "order", { id: "d", items: ["y"], paid: "yes" }, { id: "e", items: [], paid: true }]),
+  isOrder({ id: "z", items: ["q"], paid: true }), isOrder({ id: 1, items: [], paid: true }),
+];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `subtitle?: string` mean in an object type?", ["subtitle must be a string", "subtitle may be missing, so it's string | undefined", "subtitle is readonly", "subtitle can be any type"], 1, "You must check it before using string methods on it."],
+  ["What is `\"S\" | \"M\" | \"L\"`?", ["A string", "A union of three literal types", "An enum", "An array type"], 1, "Only those three exact strings are allowed."],
+  ["After `if (typeof x === \"string\")` with `x: string | number`, what is x in the else branch?", ["string", "number", "unknown", "never"], 1, "Narrowing removes string, leaving number."],
+  ["What does a type predicate such as `x is Product` do?", ["Converts x to a Product", "Tells TypeScript that when the function returns true, x is a Product", "Checks x at compile time only", "Throws if x isn't a Product"], 1, "It's a user-defined type guard."],
+  ["Which can describe a union like `string | number`?", ["interface only", "type only", "Both", "Neither"], 1, "Interfaces describe object shapes; type aliases can name any type."],
+]} />
+
+## Exercises
+
+### 1. Model a shop's products and orders
+Write types for a small shop: `Product`, `Customer`, `OrderLine` (a product id and quantity) and `Order` with a status that can only be `cart`, `paid`, `shipped` or `cancelled`. Create sample data, then write `orderTotal(order, products)` and let the compiler find the places where your sample data doesn't fit.
+
+### 2. Narrow everything
+Write `toArray(input: string | string[] | null | undefined): string[]` and `toNumber(input: string | number | boolean): number` using every kind of narrowing from this station at least once. Test them with tricky inputs.
+
+### 3. Tuples in practice
+Write a function that returns `[min, max]` of a list of numbers as a tuple type, and another that returns `[value, error]` pairs (like Go-style error handling). Use them with destructuring and check what TypeScript infers for each variable.
