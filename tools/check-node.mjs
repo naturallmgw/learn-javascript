@@ -17,7 +17,7 @@ process.exit = realExit;
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const dir = path.join(root, 'src/pages/lessons');
 const fences = (s) => [...s.matchAll(/```[\w-]*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
-const attrs = (s) => { const o = {}; for (const m of s.matchAll(/(\w+)=(?:"([^"]*)"|\{([^}]*)\})/g)) o[m[1]] = m[2] ?? m[3]; return o; };
+const attrs = (s) => { const o = {}; for (const m of s.matchAll(/(\w+)=(?:"([^"]*)"|\{([^}]*)\})/g)) o[m[1]] = m[2] ?? m[3]; for (const m of s.replace(/"[^"]*"/g, '').matchAll(/\s(\w+)(?=\s|$)/g)) if (!(m[1] in o)) o[m[1]] = true; return o; };
 const blocks = (src, tag) => [...src.matchAll(new RegExp(`<${tag}\\b((?:"[^"]*"|\\{[^}]*\\}|[^>"{])*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ a: attrs(m[1]), code: fences(m[2]), line: src.slice(0, m.index).split('\n').length }));
 
 function realRun(code, a) {
@@ -42,7 +42,7 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   for (const b of items) {
     if (b.a.noreal) continue;
     n++;
-    const sim = await runNode(b.code, { stdin: b.a.stdin?.replace(/\\n/g, '\n'), argv: b.a.argv ? b.a.argv.split(/\s+/).filter(Boolean) : [], env: b.a.env ? Object.fromEntries(b.a.env.split(/\s+/).map((kv) => kv.split('='))) : {} });
+    const sim = await runNode(b.code, { stdin: typeof b.a.stdin !== 'string' ? undefined : b.a.stdin.replace(/\\n/g, '\n'), argv: typeof b.a.argv === 'string' ? b.a.argv.split(/\s+/).filter(Boolean) : [], env: typeof b.a.env === 'string' ? Object.fromEntries(b.a.env.split(/\s+/).map((kv) => kv.split('='))) : {} });
     const s = sim.out.filter((o) => o.k !== 'info').map((o) => o.s).join('\n').trimEnd();
     const r = realRun(b.code, b.a);
     const same = s === r.out.replace(/\n\[stderr\]\n[\s\S]*$/, '').trimEnd() && !/\[stderr\]/.test(r.out);

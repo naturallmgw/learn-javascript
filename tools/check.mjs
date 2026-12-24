@@ -77,7 +77,7 @@ export function runNode(code, { check, stdin, argv, env, limit = 12000 } = {}) {
     w.postMessage({ code: t.code, check, node: { main: code, cjs: t.cjs, sqlite: t.sqlite, stdin, argv, env } });
   });
 }
-const nodeOpts = (a) => ({ stdin: a.stdin === undefined ? undefined : a.stdin.replace(/\\n/g, '\n'), argv: a.argv ? a.argv.split(/\s+/).filter(Boolean) : [], env: a.env ? Object.fromEntries(a.env.split(/\s+/).filter(Boolean).map((kv) => kv.split('='))) : {} });
+const nodeOpts = (a) => ({ stdin: typeof a.stdin !== 'string' ? undefined : a.stdin.replace(/\\n/g, '\n'), argv: typeof a.argv === 'string' ? a.argv.split(/\s+/).filter(Boolean) : [], env: typeof a.env === 'string' ? Object.fromEntries(a.env.split(/\s+/).filter(Boolean).map((kv) => kv.split('='))) : {} });
 
 function runPage(parts, limit = 6000) {
   return new Promise((resolve) => {

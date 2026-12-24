@@ -1,0 +1,320 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Real-time with WebSockets"
+track: n
+module: n8
+meta: "about 55 minutes · polling and long polling · server-sent events · WebSockets · the ws library · broadcasting and rooms · message formats · heartbeats · reconnecting with backoff · scaling real-time servers · Socket.IO in brief · 2 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Chat, live scores, collaborative editing, multiplayer games and notifications all need the server to send data the moment something happens, without waiting to be asked. This station compares the three ways to do that, builds a live feed with server-sent events, and puts together a chat room over WebSockets."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n8-realtime" wide caption="Polling asks the server again and again. Server-sent events keep one response open and stream updates down it. A WebSocket is a two-way connection where either side can send a message at any time." />
+
+## Three ways to get updates
+
+Normal HTTP is request and response: the server can only answer. To push updates you have three options:
+
+- **Polling**: the client asks every few seconds ("anything new?"). Simple and works everywhere, but wasteful and always a little late. **Long polling** improves it: the server holds each request open until there's news, then the client asks again at once.
+- **Server-sent events (SSE)**: the client makes one ordinary HTTP request and the server never finishes the response; it keeps writing events down it. One-way (server to client), text only, and the browser's `EventSource` reconnects automatically. Great for feeds, notifications, progress bars and streaming AI responses.
+- **WebSockets**: an HTTP request that gets **upgraded** to a long-lived, two-way connection where both sides send messages whenever they like, with very little overhead. Needed for chat, games and collaborative editing.
+
+Pick the simplest that does the job: many "real-time" features only need SSE.
+
+## Server-sent events
+
+The format is plain text: each event is a few lines such as `event: name` and `data: ...`, ended by a blank line. The response has `Content-Type: text/event-stream`. In the browser you'd use `new EventSource("/events")` and `source.addEventListener("score", …)`; here a `fetch` reads the stream so you can see the raw text:
+
+<Node title="A live feed with server-sent events">
+
+```js
+import http from "node:http";
+
+const server = http.createServer((req, res) => {
+  if (req.url !== "/scores") return res.writeHead(404).end();
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  let home = 0, away = 0, minute = 0;
+  const timer = setInterval(() => {
+    minute += 15;
+    if (minute === 30) home++;
+    if (minute === 75) away++;
+    res.write(`event: score\ndata: ${JSON.stringify({ minute, home, away })}\n\n`);
+    if (minute >= 90) { res.write("event: end\ndata: full time\n\n"); clearInterval(timer); res.end(); }
+  }, 30);
+  req.on("close", () => clearInterval(timer));   // the client went away
+});
+server.listen(3000);
+
+// The client: read the stream and split it into events
+const res = await fetch("http://localhost:3000/scores");
+const decoder = new TextDecoder();
+let buffer = "";
+for await (const chunk of res.body) {
+  buffer += decoder.decode(chunk, { stream: true });
+  let end;
+  while ((end = buffer.indexOf("\n\n")) >= 0) {
+    const raw = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+    const event = Object.fromEntries(raw.split("\n").map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 2)]));
+    console.log(event.event.padEnd(6), event.data);
+  }
+}
+server.close();
+```
+
+</Node>
+
+## WebSockets
+
+On a server you'd install the `ws` package (or use your framework's support). A minimal chat server that broadcasts every message to everyone connected:
+
+```js
+import { WebSocketServer } from "ws";
+
+const wss = new WebSocketServer({ port: 8080 });
+wss.on("connection", (socket, req) => {
+  socket.send(JSON.stringify({ type: "welcome", online: wss.clients.size }));
+  socket.on("message", (data) => {
+    for (const client of wss.clients) {
+      if (client.readyState === client.OPEN) client.send(data.toString());
+    }
+  });
+  socket.on("close", () => console.log("someone left"));
+});
+```
+
+And the browser side, which needs no library:
+
+```js
+const ws = new WebSocket("ws://localhost:8080");        // wss:// in production, over HTTPS
+ws.addEventListener("open", () => ws.send(JSON.stringify({ type: "chat", text: "hi!" })));
+ws.addEventListener("message", (e) => console.log(JSON.parse(e.data)));
+ws.addEventListener("close", () => console.log("disconnected"));
+```
+
+Node 22 and later also have the `WebSocket` client built in, so a Node script can connect the same way.
+
+## Designing the messages
+
+A WebSocket just carries strings or bytes, so you design a little protocol. Use JSON objects with a `type` field, and handle each type in one place, exactly like the discriminated unions of station T5. Validate everything a client sends: they can send anything at all.
+
+The other half of a real-time server is keeping track of who's connected. A **room** (or channel) is a set of connections that get each other's messages. Here's that logic on its own, with fake sockets, so you can see it work without a network:
+
+<Node title="Rooms, broadcasting and a message protocol">
+
+```js
+class ChatServer {
+  #rooms = new Map();                       // room name -> Set of clients
+  #where = new Map();                       // client -> room name
+
+  handle(client, raw) {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return client.send({ type: "error", error: "not JSON" }); }
+    switch (msg.type) {
+      case "join": {
+        this.leave(client);
+        const name = String(msg.room).slice(0, 30);
+        if (!this.#rooms.has(name)) this.#rooms.set(name, new Set());
+        this.#rooms.get(name).add(client);
+        this.#where.set(client, name);
+        this.#broadcast(name, { type: "system", text: `${client.name} joined ${name}` });
+        break;
+      }
+      case "chat": {
+        const room = this.#where.get(client);
+        if (!room) return client.send({ type: "error", error: "join a room first" });
+        const text = String(msg.text ?? "").trim().slice(0, 500);
+        if (text) this.#broadcast(room, { type: "chat", from: client.name, text }, client);
+        break;
+      }
+      default:
+        client.send({ type: "error", error: `unknown type ${msg.type}` });
+    }
+  }
+  leave(client) {
+    const room = this.#where.get(client);
+    if (!room) return;
+    this.#rooms.get(room).delete(client);
+    this.#where.delete(client);
+    this.#broadcast(room, { type: "system", text: `${client.name} left` });
+  }
+  #broadcast(room, message, except) {
+    for (const c of this.#rooms.get(room) ?? []) if (c !== except) c.send(message);
+  }
+}
+
+// fake sockets that just print what they receive
+const socket = (name) => ({ name, send: (m) => console.log(`  to ${name}:`, JSON.stringify(m)) });
+const [ada, grace, linus] = ["Ada", "Grace", "Linus"].map(socket);
+const chat = new ChatServer();
+chat.handle(ada, '{"type":"join","room":"js"}');
+chat.handle(grace, '{"type":"join","room":"js"}');
+chat.handle(linus, '{"type":"join","room":"kernel"}');
+chat.handle(ada, '{"type":"chat","text":"hello js room"}');
+chat.handle(linus, "{oops");
+chat.leave(grace);
+```
+
+</Node>
+
+To make it live, call `chat.handle(socket, data)` from `ws`'s `message` event and `chat.leave(socket)` from `close`.
+
+## Keeping connections healthy
+
+Real networks drop connections silently: a phone goes into a tunnel, a laptop sleeps, a proxy times out an idle connection.
+
+- **Heartbeats**: send a ping every 30 seconds or so; if no pong comes back, close the connection and clean up. `ws` supports `socket.ping()` and the `pong` event.
+- **Reconnecting**: the client should reconnect when the connection closes, waiting longer after each failed attempt (**exponential backoff**: 1 s, 2 s, 4 s, … up to a maximum) with a little randomness (**jitter**) so thousands of clients don't all reconnect in the same second after a server restart. After reconnecting, fetch whatever was missed.
+
+## Scaling and Socket.IO
+
+One Node process can hold tens of thousands of idle connections. When you run several server processes, a message that arrives at one process must reach clients connected to the others, so they share it through something like Redis pub/sub. Load balancers must support WebSockets (most do) and sometimes "sticky sessions".
+
+**Socket.IO** is a popular library on top of WebSockets that adds rooms, automatic reconnection, acknowledgements and fallbacks, with its own client. It's convenient, but its clients only talk to Socket.IO servers. Hosted services (Ably, Pusher, Supabase Realtime, PartyKit and others) run this infrastructure for you.
+
+<Callout kind="warn" title="Authenticate the connection">
+A WebSocket upgrade is an HTTP request, so check the session cookie or token there, before accepting it. Browsers don't apply CORS to WebSockets: also check the `Origin` header, or any site could open a connection with your users' cookies.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `toSSE(&#123; event, data, id &#125;)`, which formats one server-sent event (optional `id:` line first, optional `event:` line, then a `data:` line for each line of `data`, which is turned into JSON first if it's not a string, then a blank line), and `parseSSE(text)`, which turns a block of such events back into an array of `&#123; event, data &#125;` objects (event defaults to `message`; several `data:` lines join with a newline).">
+
+```js
+function toSSE({ event, data }) {
+  return `event: ${event}\ndata: ${data}\n`;
+}
+function parseSSE(text) {
+  return [];
+}
+```
+
+```js
+function toSSE({ event, data, id }) {
+  const body = typeof data === "string" ? data : JSON.stringify(data);
+  let out = "";
+  if (id !== undefined) out += `id: ${id}\n`;
+  if (event) out += `event: ${event}\n`;
+  for (const line of body.split("\n")) out += `data: ${line}\n`;
+  return out + "\n";
+}
+function parseSSE(text) {
+  return text.split("\n\n").filter((b) => b.trim()).map((block) => {
+    let event = "message";
+    const data = [];
+    for (const line of block.split("\n")) {
+      const i = line.indexOf(":");
+      const field = line.slice(0, i), value = line.slice(i + 1).replace(/^ /, "");
+      if (field === "event") event = value;
+      if (field === "data") data.push(value);
+    }
+    return { event, data: data.join("\n") };
+  });
+}
+```
+
+```js
+const a = toSSE({ event: "score", data: { home: 1 }, id: 7 });
+const b = toSSE({ data: "line one\nline two" });
+return [a, b, parseSSE(a + b + toSSE({ event: "end", data: "bye" }))];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `nextDelay(attempt, &#123; base = 1000, max = 30000, random = Math.random &#125; = &#123;&#125;)` for reconnecting: the delay before attempt number `attempt` (starting at 0) is `base × 2^attempt`, capped at `max`, and then a random part is applied: the result is a whole number of milliseconds between half that value and the full value (`capped / 2 + random() × capped / 2`, rounded down).">
+
+```js
+function nextDelay(attempt, { base = 1000, max = 30000, random = Math.random } = {}) {
+  return base * attempt;
+}
+```
+
+```js
+function nextDelay(attempt, { base = 1000, max = 30000, random = Math.random } = {}) {
+  const capped = Math.min(max, base * 2 ** attempt);
+  return Math.floor(capped / 2 + random() * (capped / 2));
+}
+```
+
+```js
+const fixed = (r) => ({ random: () => r });
+return [
+  [0, 1, 2, 3, 4, 5, 6].map((a) => nextDelay(a, fixed(1))),
+  [0, 1, 2].map((a) => nextDelay(a, fixed(0))),
+  nextDelay(3, { base: 100, ...fixed(0.5) }),
+  nextDelay(20, { max: 5000, ...fixed(0.25) }),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a `Presence` class that tracks who is online in each room: `join(room, user)` and `leave(room, user)` return `true` only when they change something; `online(room)` returns the sorted list of users; and a user can have several connections (tabs), so they only leave a room when their last connection leaves. Methods take a third argument, `connectionId`.">
+
+```js
+class Presence {
+  #rooms = new Map();
+  join(room, user, connectionId) { this.#rooms.set(room, [...(this.#rooms.get(room) ?? []), user]); return true; }
+  leave(room, user, connectionId) { return true; }
+  online(room) { return this.#rooms.get(room) ?? []; }
+}
+```
+
+```js
+class Presence {
+  #rooms = new Map();                     // room -> Map(user -> Set of connection ids)
+  join(room, user, connectionId) {
+    if (!this.#rooms.has(room)) this.#rooms.set(room, new Map());
+    const users = this.#rooms.get(room);
+    if (!users.has(user)) users.set(user, new Set());
+    const conns = users.get(user);
+    if (conns.has(connectionId)) return false;
+    conns.add(connectionId);
+    return true;
+  }
+  leave(room, user, connectionId) {
+    const conns = this.#rooms.get(room)?.get(user);
+    if (!conns || !conns.delete(connectionId)) return false;
+    if (conns.size === 0) this.#rooms.get(room).delete(user);
+    return true;
+  }
+  online(room) {
+    return [...(this.#rooms.get(room)?.keys() ?? [])].sort();
+  }
+}
+```
+
+```js
+const p = new Presence();
+const log = [p.join("js", "grace", 1), p.join("js", "ada", 2), p.join("js", "ada", 3), p.join("js", "ada", 3)];
+log.push(p.online("js"));
+log.push(p.leave("js", "ada", 2), p.online("js"));
+log.push(p.leave("js", "ada", 3), p.online("js"), p.leave("js", "nobody", 9), p.online("go"));
+return log;
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which technique is one-way, from server to client, over a normal HTTP response?", ["Polling", "Server-sent events", "WebSockets", "Long polling"], 1, "The browser's EventSource reads them and reconnects for you."],
+  ["What makes a WebSocket different from HTTP requests?", ["It's encrypted", "It's a long-lived two-way connection where either side can send at any time", "It only sends JSON", "It can't go through HTTPS"], 1, "It starts as HTTP, then is upgraded."],
+  ["Why add jitter to reconnection delays?", ["To make reconnecting faster", "So many clients don't all reconnect at the same instant after an outage", "Browsers require it", "To save bandwidth"], 1, "A crowd reconnecting at once can knock the server over again."],
+  ["What is a heartbeat for?", ["Measuring CPU", "Detecting connections that died silently", "Encrypting messages", "Compressing data"], 1, "No pong in time: close and clean up."],
+  ["Why check the Origin header on a WebSocket upgrade?", ["Browsers don't apply CORS to WebSockets, so other sites could connect with your users' cookies", "It's required by the protocol", "To find the user's language", "For caching"], 0, "Authenticate and check origin before accepting."],
+]} />
+
+## Exercises
+
+### 1. A live chat room
+On your computer, build a chat with `ws` and a small HTML page: a name prompt, a message list and a text box. Use the `ChatServer` class from the lab for the logic, show who's online, and keep the last 50 messages so newcomers see recent history.
+
+### 2. Reconnect for real
+Add reconnection with the `nextDelay` backoff to the browser client, show a "reconnecting…" banner, and test it by stopping and restarting the server.
+
+### 3. Progress with SSE
+Make an endpoint that "processes" a big job (a loop with delays) and streams its progress with server-sent events, and a page that shows a progress bar using `EventSource`.

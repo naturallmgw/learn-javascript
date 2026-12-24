@@ -1,0 +1,314 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Deploying Node apps"
+track: n
+module: n10
+meta: "about 60 minutes · configuration and secrets · .env files · production settings · structured logging · health checks · graceful shutdown · process managers · Docker in brief · hosting options (Render, Railway, Fly.io, a VPS, serverless) · domains and HTTPS · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "An app on your laptop helps nobody else. This last Brown station covers what changes when Node code runs on a server for real: configuration that comes from the environment, logs you can search, health checks, shutting down without dropping requests, and the main ways to host it, from a platform that deploys on every git push to your own server. You'll finish with a deployment plan for the book API."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n10-deploy" wide caption="A typical deployment: you push to git, the host builds and tests your code, runs it as a managed process, and puts HTTPS and your domain in front. Configuration comes from environment variables set on the host." />
+
+## Configuration comes from the environment
+
+The same code runs on your laptop, in CI and in production, with different settings: the port, the database URL, secret keys, log level. The rule (from the "twelve-factor app" guidelines) is to read them from **environment variables**, not from code. Locally, keep them in a `.env` file that is listed in `.gitignore`, and load it with `node --env-file=.env app.js` (or `process.loadEnvFile()`). On the host, you set them in its dashboard or CLI.
+
+Read and check all configuration once, at start-up, in one module. If anything required is missing or wrong, stop immediately with a clear message: a server that crashes at start is much easier to fix than one that fails at 3 a.m. on the first request that needs the database.
+
+<Node title="One place for configuration" env="NODE_ENV=production PORT=8080 DATABASE_URL=postgres://app@db.internal/books SESSION_SECRET=x">
+
+```js
+function loadConfig(env = process.env) {
+  const problems = [];
+  const need = (name) => env[name] || (problems.push(`${name} is required`), undefined);
+
+  const config = {
+    env: env.NODE_ENV ?? "development",
+    port: Number(env.PORT ?? 3000),
+    databaseUrl: need("DATABASE_URL"),
+    sessionSecret: need("SESSION_SECRET"),
+    logLevel: env.LOG_LEVEL ?? (env.NODE_ENV === "production" ? "info" : "debug"),
+  };
+  if (!Number.isInteger(config.port)) problems.push("PORT must be a number");
+  if (config.env === "production" && config.sessionSecret && config.sessionSecret.length < 32)
+    problems.push("SESSION_SECRET must be at least 32 characters in production");
+  if (problems.length) throw new Error("Invalid configuration:\n  - " + problems.join("\n  - "));
+  return Object.freeze(config);
+}
+
+try {
+  loadConfig();
+} catch (err) {
+  console.error(err.message);          // in a real app: console.error, then process.exit(1)
+}
+const config = loadConfig({ ...process.env, SESSION_SECRET: "k".repeat(40) });
+console.log({ ...config, databaseUrl: config.databaseUrl.replace(/\/\/.*@/, "//***@"), sessionSecret: "***" });
+```
+
+</Node>
+
+Never log secrets, as the last line shows, and never commit them. If one leaks (a key pushed to GitHub, say), assume it's been copied: **rotate it** (make a new one and revoke the old) rather than just deleting the commit.
+
+## Production settings
+
+- Set `NODE_ENV=production`. Many libraries (Express, React's server rendering) turn off development checks and turn on caching when they see it.
+- Install only what's needed: `npm ci --omit=dev`, from the lock file.
+- Run the code you tested: build once in CI (`npm run build`, `tsc`), then deploy that output.
+- Listen on the port the host gives you (`process.env.PORT`) and on all interfaces (`0.0.0.0`), not only `localhost`, or nothing outside the container can reach you.
+- Put HTTPS in front. Hosts and reverse proxies (Caddy, nginx) do this with free Let's Encrypt certificates. Behind a proxy, read the real client address from `X-Forwarded-For` only if you trust the proxy (`app.set("trust proxy", 1)` in Express).
+
+## Logs you can search
+
+On a server, logs are how you find out what happened. Write one **structured** log line per event, as JSON, to stdout: the host collects stdout and lets you search and filter by fields. Include a level, a time, a message, and context such as a request id, so you can follow one request through everything it did.
+
+<Node title="A structured logger with levels and request ids">
+
+```js
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+
+const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
+function createLogger(minLevel = "info", base = {}) {
+  const log = (level, msg, extra = {}) => {
+    if (LEVELS[level] < LEVELS[minLevel]) return;
+    const line = JSON.stringify({ level, time: new Date().toISOString(), msg, ...base, ...extra });
+    (level === "error" ? console.error : console.log)(line);
+  };
+  return {
+    debug: (m, e) => log("debug", m, e), info: (m, e) => log("info", m, e),
+    warn: (m, e) => log("warn", m, e), error: (m, e) => log("error", m, e),
+    child: (fields) => createLogger(minLevel, { ...base, ...fields }),
+  };
+}
+
+const logger = createLogger("info", { service: "books-api" });
+const server = http.createServer((req, res) => {
+  const log = logger.child({ reqId: req.headers["x-request-id"] ?? randomUUID().slice(0, 8) });
+  const start = performance.now();
+  log.debug("this is hidden at level info");
+  if (req.url === "/crash") {
+    log.error("lookup failed", { err: "connect ECONNREFUSED 10.0.0.5:5432" });
+    res.statusCode = 500;
+  }
+  res.on("finish", () => log.info("request", { method: req.method, path: req.url, status: res.statusCode, ms: Math.round(performance.now() - start) }));
+  res.end("ok");
+});
+server.listen(3000);
+await fetch("http://localhost:3000/books", { headers: { "X-Request-Id": "req-123" } });
+await fetch("http://localhost:3000/crash", { headers: { "X-Request-Id": "req-124" } });
+server.close();
+```
+
+</Node>
+
+In real projects, use a fast logger such as **pino** (JSON by default, with `pino-pretty` for reading locally). Watch what you log: no passwords, tokens, full card numbers or more personal data than you need. For errors you also want an error tracker (Sentry and similar) and, as the app grows, metrics and tracing (OpenTelemetry).
+
+## Health checks and graceful shutdown
+
+Hosts need to know whether your app is alive. Give them a cheap **health check** endpoint, `GET /health` returning `200`, and point the host at it; it restarts instances that stop answering. Some hosts also use a **readiness** check (`/ready`) that only succeeds once the database is connected.
+
+When the host deploys a new version or scales down, it sends your process the **SIGTERM** signal and waits a few seconds before killing it. A **graceful shutdown** stops accepting new connections, lets in-flight requests finish, closes the database, then exits:
+
+<Node title="Health check and graceful shutdown">
+
+```js
+import http from "node:http";
+
+let shuttingDown = false;
+const server = http.createServer(async (req, res) => {
+  if (req.url === "/health") return res.writeHead(shuttingDown ? 503 : 200).end(shuttingDown ? "stopping" : "ok");
+  await new Promise((r) => setTimeout(r, 50));            // pretend to do some work
+  res.end(`done: ${req.url}`);
+});
+server.listen(3000, () => console.log("listening"));
+
+process.on("SIGTERM", () => {
+  console.log("SIGTERM received: finishing requests in flight");
+  shuttingDown = true;
+  server.close(() => {                                     // called once open requests are done
+    console.log("server closed; closing the database and exiting");
+    process.exitCode = 0;
+  });
+  setTimeout(() => { console.error("forcing exit"); process.exit(1); }, 10_000).unref?.();
+});
+
+const slow = fetch("http://localhost:3000/report").then((r) => r.text());
+console.log("health:", (await fetch("http://localhost:3000/health")).status);
+process.emit("SIGTERM");                                   // what the host does on deploy
+console.log("in-flight request still finished:", await slow);
+```
+
+</Node>
+
+(`process.emit("SIGTERM")` imitates the host here. On your computer, `kill -TERM <pid>` or stopping a container sends the real signal; Ctrl+C sends SIGINT, which you can handle the same way.)
+
+## Keeping it running: process managers and containers
+
+If your app crashes, something must start it again. On a platform host that's built in. On your own server, use a **process manager**: **systemd** (built into Linux), or **PM2**, which also runs one process per CPU core (`pm2 start app.js -i max`) and keeps logs.
+
+**Docker** packages your app with the exact Node version and files it needs into an **image** that runs the same anywhere:
+
+```dockerfile
+FROM node:24-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY . .
+ENV NODE_ENV=production
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]
+```
+
+Build it with `docker build -t books-api .`, run it with `docker run -p 3000:3000 --env-file .env books-api`, and most hosts can run the same image.
+
+## Where to host
+
+| Option | What it's like | Good for |
+| --- | --- | --- |
+| **Platform** (Render, Railway, Fly.io, Heroku, Koyeb) | Connect a GitHub repo; it builds and deploys every push, with HTTPS, logs and managed databases | Most apps, especially your first |
+| **Serverless functions** (Vercel, Netlify, AWS Lambda, Cloudflare Workers) | Your handler runs on demand, scales to zero, no server to manage; limits on run time and long connections | APIs and sites with spiky traffic; not WebSockets or long jobs |
+| **A VPS** (Hetzner, DigitalOcean, Linode) | Your own Linux machine: install Node, a reverse proxy (Caddy), systemd or PM2; you handle updates and security | Learning, full control, low fixed cost |
+| **Containers in the cloud** (Google Cloud Run, AWS ECS, Kubernetes) | Run your Docker image with scaling and networking options | Teams and larger systems |
+
+A **domain** comes from a registrar (a few dollars a year): point it at your host with a DNS record (`A` or `CNAME`), and the host or Caddy gets the HTTPS certificate automatically. Many hosts have free tiers that sleep when idle, which is fine for practice.
+
+<Callout kind="note" title="Deploy on every push, safely">
+Connect deployment to CI: on every push to `main`, run lint, type-check and tests (station P5), and deploy only if they pass. Keep the previous version ready to roll back, and run database migrations (station N6) as a separate, deliberate step.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `parseEnvFile(text)` for `.env` files: one `KEY=value` per line; ignore empty lines and lines starting with `#`; allow `export ` before the key; trim spaces around keys and unquoted values; strip a ` #comment` after an unquoted value; values in double quotes may contain `#` and turn `\n` into a newline; values in single quotes are kept exactly as written.">
+
+```js
+function parseEnvFile(text) {
+  return Object.fromEntries(text.split("\n").map((l) => l.split("=")));
+}
+```
+
+```js
+function parseEnvFile(text) {
+  const out = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    let value = m[2];
+    if (value.startsWith('"') && value.lastIndexOf('"') > 0) value = value.slice(1, value.lastIndexOf('"')).replace(/\\n/g, "\n");
+    else if (value.startsWith("'") && value.lastIndexOf("'") > 0) value = value.slice(1, value.lastIndexOf("'"));
+    else value = value.replace(/\s+#.*$/, "").trim();
+    out[m[1]] = value;
+  }
+  return out;
+}
+```
+
+```js
+const fsp = __node("node:fs/promises");
+const sample = `# local settings
+PORT=3000
+  export HOST = 0.0.0.0
+DB_URL="postgres://u:p@host/db#main"   # a comment
+GREETING="line one\\nline two"
+RAW='keep \\n and #this'
+LEVEL=info # trailing comment
+EMPTY=
+`;
+return [parseEnvFile(sample), parseEnvFile(await fsp.readFile("config/.env", "utf8"))];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `createLogger(&#123; level, now &#125;)` that returns `&#123; debug, info, warn, error &#125;` methods. Each prints (with `console.log`) one JSON line `&#123; level, time, msg, ...fields &#125;` when the method's level is at or above `level` (order: debug, info, warn, error), and returns the object it logged, or `null` when it was filtered out. `time` comes from `now()` (an ISO string). Fields named `password` or `token` must be replaced with `&quot;[redacted]&quot;`.">
+
+```js
+function createLogger({ level, now }) {
+  const log = (lvl) => (msg, fields) => { const e = { level: lvl, msg, ...fields }; console.log(JSON.stringify(e)); return e; };
+  return { debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") };
+}
+```
+
+```js
+function createLogger({ level = "info", now = () => new Date().toISOString() } = {}) {
+  const order = ["debug", "info", "warn", "error"];
+  const make = (lvl) => (msg, fields = {}) => {
+    if (order.indexOf(lvl) < order.indexOf(level)) return null;
+    const clean = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, ["password", "token"].includes(k) ? "[redacted]" : v]));
+    const entry = { level: lvl, time: now(), msg, ...clean };
+    console.log(JSON.stringify(entry));
+    return entry;
+  };
+  return Object.fromEntries(order.map((l) => [l, make(l)]));
+}
+```
+
+```js
+const log = createLogger({ level: "warn", now: () => "2026-01-15T10:00:00.000Z" });
+return [
+  log.debug("hidden"),
+  log.info("hidden too"),
+  log.warn("disk 91% full", { disk: "/data" }),
+  log.error("login failed", { user: "ada", password: "hunter2", token: "abc" }),
+  createLogger({ level: "debug", now: () => "t" }).debug("shown", { n: 1 }),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `checkDeploy(pkg, env)`, a pre-deploy check that returns a list of problems (an empty list when all is well): `pkg.scripts.start` must exist; `pkg.engines.node` must be set; nothing from `pkg.devDependencies` may be imported in production code (given as `pkg.prodImports`, an array of package names); `env.NODE_ENV` must be `production`; and every name in `pkg.requiredEnv` must be set in `env`. Use messages exactly like `missing scripts.start`, `missing engines.node`, `dev dependency used in production: NAME`, `NODE_ENV should be production`, `missing env NAME`.">
+
+```js
+function checkDeploy(pkg, env) {
+  return pkg.scripts?.start ? [] : ["missing scripts.start"];
+}
+```
+
+```js
+function checkDeploy(pkg, env) {
+  const problems = [];
+  if (!pkg.scripts?.start) problems.push("missing scripts.start");
+  if (!pkg.engines?.node) problems.push("missing engines.node");
+  for (const name of pkg.prodImports ?? []) if (name in (pkg.devDependencies ?? {})) problems.push(`dev dependency used in production: ${name}`);
+  if (env.NODE_ENV !== "production") problems.push("NODE_ENV should be production");
+  for (const name of pkg.requiredEnv ?? []) if (!env[name]) problems.push(`missing env ${name}`);
+  return problems;
+}
+```
+
+```js
+const good = { scripts: { start: "node server.js" }, engines: { node: ">=22" }, devDependencies: { vitest: "^3" }, prodImports: ["express"], requiredEnv: ["DATABASE_URL"] };
+const bad = { scripts: {}, devDependencies: { nodemon: "^3", zod: "^3" }, prodImports: ["express", "zod"], requiredEnv: ["DATABASE_URL", "SESSION_SECRET"] };
+return [checkDeploy(good, { NODE_ENV: "production", DATABASE_URL: "x" }), checkDeploy(bad, { DATABASE_URL: "x" })];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where should a database password live?", ["In the code", "In an environment variable set on the host (and a git-ignored .env locally)", "In package.json", "In the README"], 1, "Never in the repository."],
+  ["Why validate configuration at start-up?", ["It's faster", "So the app fails immediately with a clear message instead of later on some request", "Hosts require it", "To log the secrets"], 1, "Fail fast, fail loudly."],
+  ["What does a host send your process before stopping it?", ["SIGKILL", "SIGTERM, then a few seconds to shut down gracefully", "An HTTP request", "Nothing"], 1, "Finish in-flight requests, then exit."],
+  ["What should a health check endpoint do?", ["Run every test", "Answer quickly with 200 when the app is working", "Return all data", "Restart the server"], 1, "The host restarts instances that fail it."],
+  ["Which kind of hosting can't keep WebSockets open for long?", ["A VPS", "Typical serverless functions", "A platform like Render", "Docker on a VPS"], 1, "Functions run per request with time limits."],
+]} />
+
+## Exercises
+
+### 1. Deploy the book API
+Deploy your book API (with its SQLite or PostgreSQL database) to a platform such as Render, Railway or Fly.io from a GitHub repository. Configure it only with environment variables, add `/health`, and check the logs after a few requests. Write down the URL and how you'd roll back.
+
+### 2. A deployment plan with a custom domain
+Write a one-page plan for running the book API in production: where it's hosted, how configuration and secrets are set, how the database is backed up and migrated, how deploys happen from CI, how you'd see errors, and how a custom domain like `books.example.com` gets HTTPS.
+
+### 3. Docker
+Write a Dockerfile for the book API (start from the one on this page), build it, run it locally with `--env-file`, and make the image smaller with a multi-stage build. Check that the app shuts down cleanly when you `docker stop` it.

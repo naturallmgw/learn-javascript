@@ -1,0 +1,319 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Command-line tools"
+track: n
+module: n9
+meta: "about 55 minutes · parsing arguments with util.parseArgs · help text · reading piped input from stdin · asking questions with readline · writing to stdout and stderr · colours with util.styleText · exit codes · the bin field, npm link and npx · publishing to npm · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Some of the most useful programs have no window at all: they run in a terminal, take arguments, read input and print results. npm, Vite, ESLint and Prettier are all Node command-line tools. This station covers everything a good CLI needs, from parsing options to exit codes and publishing, and you'll build a to-do app for the terminal."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n9-cli" wide caption="A command-line tool reads the words you typed (its arguments) and anything piped into it (stdin), prints results to stdout and problems to stderr, and reports success or failure with its exit code." />
+
+## What a CLI talks to
+
+A command-line program has four channels to the outside world:
+
+- **Arguments**: the words after the command, in `process.argv.slice(2)` (station N1).
+- **Standard input (stdin)**: data piped or typed into it, `process.stdin`: `cat names.txt | node count.js`.
+- **Standard output (stdout)**: results, `console.log` or `process.stdout.write`. Other programs may read this, so keep it clean.
+- **Standard error (stderr)**: messages for the human, warnings and errors, `console.error`. It still shows in the terminal but isn't piped onward.
+
+Plus the **exit code**: 0 for success, anything else for failure, which scripts and CI check.
+
+## Parsing options with util.parseArgs
+
+Splitting `process.argv` by hand gets messy fast: `--name=Ada`, `--name Ada`, `-n Ada`, `-vq` (two short flags together), `--` to stop parsing. Node has a built-in parser, `parseArgs` from `node:util`. You describe the options; it returns `values` and `positionals`, and throws a helpful error for anything it doesn't recognise:
+
+<Node title="parseArgs" argv="report.csv -o summary.txt --format md -v --limit 3">
+
+```js
+import { parseArgs } from "node:util";
+
+const HELP = `Usage: report <file> [options]
+  -o, --output <file>   where to write the report (default: stdout)
+  -f, --format <fmt>    txt, md or json (default: txt)
+  -l, --limit <n>       only the first n rows
+  -v, --verbose         say more
+  -h, --help            show this help`;
+
+const { values, positionals } = parseArgs({
+  options: {
+    output: { type: "string", short: "o" },
+    format: { type: "string", short: "f", default: "txt" },
+    limit: { type: "string", short: "l" },
+    verbose: { type: "boolean", short: "v", default: false },
+    help: { type: "boolean", short: "h" },
+  },
+  allowPositionals: true,
+});
+
+if (values.help) { console.log(HELP); process.exit(0); }
+const limit = values.limit === undefined ? Infinity : Number(values.limit);
+console.log({ file: positionals[0], output: values.output, format: values.format, limit, verbose: values.verbose });
+
+// mistakes give clear errors, which you turn into a message and exit code 2
+for (const args of [["--colour"], ["--output"], ["-v", "extra", "--format=json"]]) {
+  try {
+    const r = parseArgs({ args, options: { output: { type: "string" }, verbose: { type: "boolean", short: "v" }, format: { type: "string" } } });
+    console.log(args.join(" "), "→", r.values, r.positionals);
+  } catch (err) {
+    console.error(`${args.join(" ")} → ${err.message}`);
+  }
+}
+```
+
+</Node>
+
+Every option arrives as a string or boolean; convert numbers yourself, as `limit` shows. Always support `--help`, and print usage plus a short error to stderr when the input is wrong. For bigger tools with subcommands (`git commit`, `npm install`), packages such as **Commander** or **yargs** do more, but `parseArgs` covers most scripts.
+
+## Reading from stdin
+
+Good CLIs work in pipelines: `cat access.log | node top-pages.js | head -5`. `process.stdin` is a readable stream, so the line-by-line pattern from station N3 works:
+
+<Node title="Count words from piped input" stdin="the quick brown fox\njumps over the lazy dog\nthe end">
+
+```js
+import { createInterface } from "node:readline";
+
+const counts = new Map();
+let lines = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  lines++;
+  for (const word of line.toLowerCase().match(/[a-z']+/g) ?? []) counts.set(word, (counts.get(word) ?? 0) + 1);
+}
+
+const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3);
+console.log(`${lines} lines, ${counts.size} different words`);
+for (const [word, n] of top) console.log(String(n).padStart(4), word);
+```
+
+</Node>
+
+The "Typed input" line above the lab shows what was piped in. On your computer you'd run `echo "some text" | node words.js`, or type lines and press Ctrl+D (Ctrl+Z then Enter on Windows) to end the input.
+
+To **ask questions** interactively, use `readline/promises`:
+
+```js
+import * as readline from "node:readline/promises";
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+const name = await rl.question("What's your name? ");
+rl.close();
+```
+
+Only ask when a person is there: if `process.stdin.isTTY` is false the input is piped, so read it instead, or require the value as an option. Tools that run in CI must never wait for an answer.
+
+## Output that's pleasant to read
+
+- **Colours**: `styleText("green", "done")` from `node:util` wraps text in terminal colour codes. Use colour for meaning (green success, red errors, dim details), and let people turn it off: respect the `NO_COLOR` environment variable and skip colour when output isn't a terminal (`process.stdout.isTTY`), which `styleText` does for you.
+- **Tables**: pad columns with `padEnd`/`padStart`, or `console.table` for a quick look.
+- **Progress**: redraw one line with `\r` (carriage return) for progress counters; spinners such as `ora` exist for longer waits.
+- **Quiet by default**: print what the user asked for; put chatter behind `--verbose`.
+
+## Build: a to-do app for the terminal
+
+Here's the station's build. The app keeps tasks in `todos.json` and supports `add`, `list`, `done` and `remove` commands. The lab calls `main` several times with different arguments to show a session of use:
+
+<Node title="todo: a terminal to-do app">
+
+```js
+import { parseArgs } from "node:util";
+import { readFile, writeFile } from "node:fs/promises";
+
+const FILE = "todos.json";
+const load = async () => { try { return JSON.parse(await readFile(FILE, "utf8")); } catch (e) { if (e.code === "ENOENT") return []; throw e; } };
+const save = (todos) => writeFile(FILE, JSON.stringify(todos, null, 2) + "\n");
+
+async function main(argv) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: { due: { type: "string" }, all: { type: "boolean", short: "a" } } });
+  } catch (err) {
+    console.error(`todo: ${err.message}`);
+    return 2;
+  }
+  const [command, ...rest] = parsed.positionals;
+  const todos = await load();
+  switch (command) {
+    case "add": {
+      const text = rest.join(" ").trim();
+      if (!text) { console.error("todo: add needs some text"); return 2; }
+      const id = Math.max(0, ...todos.map((t) => t.id)) + 1;
+      todos.push({ id, text, due: parsed.values.due ?? null, done: false });
+      await save(todos);
+      console.log(`Added #${id}: ${text}${parsed.values.due ? ` (due ${parsed.values.due})` : ""}`);
+      return 0;
+    }
+    case "list":
+    case undefined: {
+      const shown = parsed.values.all ? todos : todos.filter((t) => !t.done);
+      if (!shown.length) console.log("Nothing to do. 🎉");
+      for (const t of shown) console.log(`${t.done ? "✓" : "·"} ${String(t.id).padStart(2)}  ${t.text}${t.due ? `  (due ${t.due})` : ""}`);
+      return 0;
+    }
+    case "done":
+    case "remove": {
+      const todo = todos.find((t) => t.id === Number(rest[0]));
+      if (!todo) { console.error(`todo: no task #${rest[0]}`); return 1; }
+      if (command === "done") todo.done = true; else todos.splice(todos.indexOf(todo), 1);
+      await save(todos);
+      console.log(`${command === "done" ? "Completed" : "Removed"} #${todo.id}: ${todo.text}`);
+      return 0;
+    }
+    default:
+      console.error(`todo: unknown command "${command}". Try add, list, done or remove.`);
+      return 2;
+  }
+}
+
+// a session, as if typed one after another:
+for (const line of ["add Buy tea --due friday", "add Write the CLI lesson", "add Call Grace", "done 2", "list", "list --all", "remove 9", "fly away"]) {
+  console.log(`$ todo ${line}`);
+  const code = await main(line.split(" "));
+  if (code) console.log(`(exit code ${code})`);
+}
+```
+
+</Node>
+
+On your computer, end the file with `process.exitCode = await main(process.argv.slice(2));` and run `node todo.js add Buy tea`.
+
+## Making it a real command
+
+To run your tool as `todo` instead of `node todo.js`:
+
+1. Add a **shebang** as the first line, so the system knows to run it with Node: `#!/usr/bin/env node`.
+2. Declare it in `package.json`: `"bin": { "todo": "./todo.js" }`.
+3. Run `npm link` in the project folder to install the command on your machine while you develop.
+4. Publish with `npm publish` (after `npm login`, with a unique `name`), and anyone can run it with `npx your-package` or install it with `npm install -g your-package`.
+
+Before publishing, check what goes into the package with `npm pack --dry-run`, keep it small with a `"files"` list, and pick a version number following semantic versioning (station P2).
+
+<Callout kind="tip" title="Good CLI manners">
+Exit with 0 only on success. Send errors to stderr, never stdout. Make `--help` and `--version` work. Don't print stack traces for user mistakes, just a clear message. Accept input from stdin when it's piped. And never delete or overwrite things without a `--force` flag or a confirmation.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `getConfig(argv)` using `parseArgs`: options `--port` / `-p` (a string, turned into a number, default 3000), `--host` (default `localhost`) and `--open` / `-o` (boolean, default false), and no positional arguments. Return the config object. If parsing fails, or the port isn't a whole number from 1 to 65535, print `error: MESSAGE` with `console.error`, set `process.exitCode = 2` and return `null`.">
+
+```js
+import { parseArgs } from "node:util";
+
+function getConfig(argv) {
+  const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" }, open: { type: "boolean" } } });
+  return values;
+}
+```
+
+```js
+import { parseArgs } from "node:util";
+
+function getConfig(argv) {
+  try {
+    const { values } = parseArgs({
+      args: argv,
+      options: {
+        port: { type: "string", short: "p", default: "3000" },
+        host: { type: "string", default: "localhost" },
+        open: { type: "boolean", short: "o", default: false },
+      },
+    });
+    const port = Number(values.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`port must be 1 to 65535, got ${values.port}`);
+    return { port, host: values.host, open: values.open };
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    process.exitCode = 2;
+    return null;
+  }
+}
+```
+
+```js
+const results = [];
+for (const args of [[], ["-p", "8080", "-o"], ["--host=0.0.0.0", "--port", "443"], ["--port", "99999"], ["--colour"], ["serve"]]) {
+  process.exitCode = 0;
+  results.push([getConfig(args), process.exitCode]);
+}
+process.exitCode = 0;
+return results;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a `wc`-style tool: read all of stdin and print one line with the number of lines, words and characters, padded to 7 characters each (`padStart(7)`), like `      3      12      58`. A line is counted for each newline character. Also store the three numbers in an array `result`." stdin="one two three\nfour five\nsix seven eight nine ten twelve\n">
+
+```js
+const result = [0, 0, 0];
+console.log(result.join(" "));
+```
+
+```js
+let text = "";
+for await (const chunk of process.stdin) text += chunk;
+const result = [(text.match(/\n/g) ?? []).length, text.split(/\s+/).filter(Boolean).length, text.length];
+console.log(result.map((n) => String(n).padStart(7)).join(""));
+```
+
+```js
+return result;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `table(rows)`, which formats an array of objects as aligned text for a terminal: a header line with the keys of the first object, a line of dashes under each column, then one line per row. Columns are separated by two spaces and as wide as their longest value; numbers are right-aligned, everything else left-aligned. Return the lines as an array, with trailing spaces trimmed.">
+
+```js
+function table(rows) {
+  return rows.map((r) => Object.values(r).join(" "));
+}
+```
+
+```js
+function table(rows) {
+  if (!rows.length) return [];
+  const keys = Object.keys(rows[0]);
+  const cells = rows.map((r) => keys.map((k) => String(r[k] ?? "")));
+  const widths = keys.map((k, i) => Math.max(k.length, ...cells.map((c) => c[i].length)));
+  const isNum = keys.map((k) => rows.every((r) => typeof r[k] === "number"));
+  const line = (vals) => vals.map((v, i) => (isNum[i] ? v.padStart(widths[i]) : v.padEnd(widths[i]))).join("  ").trimEnd();
+  return [line(keys), widths.map((w) => "-".repeat(w)).join("  "), ...cells.map(line)];
+}
+```
+
+```js
+const books = [{ title: "Eloquent JavaScript", year: 2024, pages: 472 }, { title: "YDKJS", year: 2020, pages: 98 }, { title: "Node Patterns", year: 2020, pages: 664 }];
+const t = table(books);
+t.forEach((l) => console.log(l));
+return [t, table([])];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where should a CLI print error messages?", ["stdout", "stderr, with console.error", "A log file only", "Nowhere"], 1, "stdout is for results that other programs may read."],
+  ["What does `parseArgs` do with an option it doesn't know (by default)?", ["Ignores it", "Throws an error you can report", "Treats it as a positional", "Exits with code 0"], 1, "strict mode is on unless you turn it off."],
+  ["How do you know whether input is piped rather than typed?", ["process.argv", "process.stdin.isTTY is false when it's piped", "process.env.PIPE", "You can't"], 1, "Don't ask questions when nobody can answer."],
+  ["What makes `todo` run your script after `npm link`?", ["A file called todo", "The bin field in package.json plus a #!/usr/bin/env node first line", "npm start", "An alias in .bashrc only"], 1, "npm creates the command from bin."],
+  ["What exit code should a tool use for wrong usage?", ["0", "A non-zero code, commonly 2", "-1 always", "It doesn't matter"], 1, "0 means success to every script and CI system."],
+]} />
+
+## Exercises
+
+### 1. Publish your to-do CLI
+Turn the to-do app into a package with a `bin` entry and a shebang, store tasks in your home folder (`os.homedir()`), add `--help`, `--version` and colours with `styleText`, run `npm link`, and use `todo` for a week. Publish it to npm under a scoped name if you like.
+
+### 2. A log summariser for pipelines
+Write `top-pages`, which reads log lines from stdin (or from files given as arguments), and prints the most requested paths with counts. Support `-n 10` and `--status 404`. Test it with `cat logs/*.log | top-pages -n 5`.
+
+### 3. A project scaffolder
+Write `create-mini-site`, which asks for a project name with `readline/promises` (or takes `--name`), creates a folder with `index.html`, `style.css` and `package.json` from templates, and refuses to overwrite an existing folder unless `--force` is given.

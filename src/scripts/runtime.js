@@ -48,6 +48,7 @@ self.setTimeout = (f, ms, ...a) => { const id = _st(() => { pending.delete(id); 
 self.clearTimeout = (id) => { pending.delete(id); _ct(id); };
 self.setInterval = (f, ms, ...a) => { const id = _si(() => { try { f(...a); } catch (e) { report(e); } }, ms); pending.add(id); return id; };
 self.clearInterval = (id) => { pending.delete(id); _ci(id); };
+self.__unref = (id) => pending.delete(id);
 self.addEventListener('unhandledrejection', (e) => { e.preventDefault(); report(e.reason, 'Uncaught (in promise) '); });
 const AsyncFunction = (async () => {}).constructor;
 const settle = async () => { for (;;) { await new Promise((r) => _st(r, 0)); if (!pending.size) return; await new Promise((r) => _st(r, 15)); } };
@@ -59,7 +60,7 @@ onmessage = async (e) => {
   if (node && self.__nodeEnv) {
     N = self.__N = self.__nodeEnv({ ...node, inspect, send, report, afterMain: (f) => after.push(f), seed: self.__NODE_SEED, transform: self.__transformNode, loadSqlJs: () => self.__loadSqlJs(node) });
     if (node.sqlite) { try { await N.loadSqlite(); } catch (x) { send('error', 'Could not load SQLite for this lab: ' + (x && x.message)); } }
-    pre = 'const { process, Buffer, setImmediate, clearImmediate, fetch } = self.__N.globals, __node = self.__N.mod, __importMeta = self.__N.importMeta, __dynImport = self.__N.dynImport;' + (node.cjs ? ' const { require, module, __dirname, __filename } = self.__N.globals, exports = module.exports;' : '');
+    pre = 'const { process, Buffer, setImmediate, clearImmediate, fetch, setTimeout, setInterval, clearTimeout, clearInterval } = self.__N.globals, __node = self.__N.mod, __importMeta = self.__N.importMeta, __dynImport = self.__N.dynImport;' + (node.cjs ? ' const { require, module, __dirname, __filename } = self.__N.globals, exports = module.exports;' : '');
   }
   const head = (sloppy ? '' : '"use strict";') + pre + (sloppy && !pre ? '' : '\\n');
   OFFSET = head ? 1 : 0; LINES = code.split('\\n').length;

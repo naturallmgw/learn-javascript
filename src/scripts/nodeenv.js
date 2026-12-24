@@ -804,9 +804,11 @@ export function nodeEnv(cfg) {
     close(cb) {
       if (!this.listening) { const e = Object.assign(new Error('Server is not running.'), { code: 'ERR_SERVER_NOT_RUNNING' }); if (cb) later(() => cb(e)); return this; }
       servers.delete(this._port); this.listening = false;
-      later(() => { this.emit('close'); cb && cb(); });
+      if (cb) this.once('close', cb);
+      this._closing = true; this._maybeClosed();
       return this;
     }
+    _maybeClosed() { if (this._closing && !this._active) { this._closing = false; _setTimeout(() => this.emit('close'), 0); } }
     closeAllConnections() {} closeIdleConnections() {}
     setTimeout() { return this; }
   }
@@ -871,6 +873,8 @@ export function nodeEnv(cfg) {
     im.socket = im.connection = { remoteAddress: '::1', remotePort: 52000 + Math.floor(Math.random() * 1000), encrypted: false };
     if (body && body.length) im.push(Buffer.from(body)); im.push(null);
     const res = new ServerResponse(im);
+    srv._active = (srv._active || 0) + 1;
+    res.once('finish', () => { srv._active--; srv._maybeClosed(); });
     return new Promise((resolve, reject) => {
       let ctrl, done = false;
       const st = new ReadableStream({ start(c) { ctrl = c; } });
@@ -925,8 +929,8 @@ export function nodeEnv(cfg) {
     }
     exec(sql) { try { this._d.exec(sql); } catch (e) { const x = new Error(e.message); x.code = 'ERR_SQLITE_ERROR'; throw x; } this._save(); }
     prepare(sql) { try { this._d.prepare(sql).free(); } catch (e) { const x = new Error(e.message); x.code = 'ERR_SQLITE_ERROR'; throw x; } return new StatementSync(this, sql); }
-    close() { this._save(); this._d.close(); this.isOpen = false; }
-    _save() { if (this._file) put(this._file, toBuf(this._d.export())); }
+    close() { if (this._file) put(this._file, toBuf(this._d.export())); this._d.close(); this.isOpen = false; }
+    _save() { if (this._file && this.isOpen) { const d = this._d; put(this._file, () => toBuf(d.export())); } }
   }
   const sqlite = { DatabaseSync, StatementSync, default: null };
   sqlite.default = sqlite;
@@ -960,6 +964,12 @@ export function nodeEnv(cfg) {
   for (const k of Object.keys(mods)) if (mods[k] && typeof mods[k] === 'object' && !('default' in mods[k])) mods[k].default = mods[k];
   process.default = process;
 
+  // Node's timers are objects with unref(): an unref'd timer doesn't keep the program running
+  const timerId = (t) => (t && typeof t === 'object' ? t._id : t);
+  const nodeTimer = (make) => (fn, ms, ...a) => {
+    const id = make(fn, ms, ...a);
+    return { _id: id, unref() { self.__unref?.(id); return this; }, ref() { return this; }, hasRef: () => true, refresh() { return this; }, [Symbol.toPrimitive]: () => id };
+  };
   const localCache = new Map();
   function loadLocal(name, fromDir) {
     let abs = path.resolve(fromDir, name);
@@ -1001,7 +1011,7 @@ export function nodeEnv(cfg) {
   return {
     mod: node,
     flush,
-    globals: { process, Buffer, setImmediate, clearImmediate: (i) => self.clearTimeout(i), fetch: vfetch, require: node, module: { exports: {} }, __dirname: CWD, __filename: CWD + '/main.js' },
+    globals: { process, Buffer, setImmediate, clearImmediate: (i) => self.clearTimeout(i), fetch: vfetch, setTimeout: nodeTimer(self.setTimeout), setInterval: nodeTimer(self.setInterval), clearTimeout: (t) => self.clearTimeout(timerId(t)), clearInterval: (t) => self.clearInterval(timerId(t)), require: node, module: { exports: {} }, __dirname: CWD, __filename: CWD + '/main.js' },
     importMeta: { url: 'file:///app/main.js', filename: '/app/main.js', dirname: '/app', resolve: (s) => new URL(s, 'file:///app/main.js').href },
     dynImport: async (s) => node(s),
     async loadSqlite() { if (!SQL) SQL = await cfg.loadSqlJs(); },

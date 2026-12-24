@@ -1,0 +1,364 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Logins and API security"
+track: n
+module: n7
+meta: "about 65 minutes · hashing passwords with scrypt, bcrypt or argon2 · salts · constant-time comparison · sessions and cookies · cookie flags · JSON Web Tokens and their pitfalls · OAuth sign-in in brief · rate limiting · CORS · security headers · validating input · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "As soon as an app has accounts, it holds something worth stealing. This station covers how to store passwords so that even a stolen database doesn't reveal them, the two common ways of keeping someone signed in (sessions and tokens) and the mistakes people make with each, and the protections every public API needs. You'll add sign-up and log-in to the book API."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n7-auth" wide caption="Passwords go through a slow, salted hash before they're stored, so the database never holds them. After log-in, the browser proves who it is on every request with a session cookie or a signed token." />
+
+## Storing passwords
+
+Never store a password, not even encrypted. Store a **hash**: the output of a one-way function, so you can check a password by hashing it again and comparing, but nobody can turn the hash back into the password. Three details make the difference between safe and useless:
+
+- **A slow hash made for passwords.** Ordinary hashes such as SHA-256 are designed to be fast, so an attacker with a stolen database can try billions of guesses a second. Password hashes (**scrypt**, **argon2**, **bcrypt**) are slow on purpose and use lots of memory. Node has scrypt built in; argon2 and bcrypt are npm packages.
+- **A salt.** A random value, different for every user, mixed into the hash and stored next to it. Without one, everyone with the password `123456` has the same hash, and attackers can use precomputed tables.
+- **Constant-time comparison.** Compare hashes with `crypto.timingSafeEqual`, not `===`, which stops at the first different byte and so leaks, through timing, how much of a guess was right.
+
+<Node title="Hashing and checking passwords">
+
+```js
+import { scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
+
+function hashPassword(password) {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 32);           // 2^14 rounds by default: slow on purpose
+  return `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+}
+
+function verifyPassword(password, stored) {
+  const [scheme, saltB64, hashB64] = stored.split("$");
+  if (scheme !== "scrypt") return false;
+  const expected = Buffer.from(hashB64, "base64");
+  const actual = scryptSync(password, Buffer.from(saltB64, "base64"), expected.length);
+  return timingSafeEqual(actual, expected);
+}
+
+const t = performance.now();
+const stored = hashPassword("correct horse battery staple");
+console.log("stored:", stored.slice(0, 30) + "…", `(${Math.round(performance.now() - t)} ms)`);
+console.log("same password, new hash:", hashPassword("correct horse battery staple") === stored);
+console.log("right password:", verifyPassword("correct horse battery staple", stored));
+console.log("wrong password:", verifyPassword("correct horse", stored));
+```
+
+</Node>
+
+Hashing the same password twice gives different results because of the salt, and that's correct. The scheme name in front lets you switch to a stronger algorithm later and rehash each user's password the next time they log in.
+
+Also: require a reasonable minimum length (8 to 12 characters or more), check new passwords against lists of breached passwords, don't impose odd composition rules, and offer two-factor sign-in or passkeys for anything important.
+
+## Staying signed in: sessions
+
+HTTP doesn't remember anything between requests. After a successful log-in, the server must give the browser something it sends back every time. The classic answer is a **session**:
+
+1. The server makes a long random **session id**, stores `id → user` (in memory, a database or Redis), and sends the id in a cookie: `Set-Cookie: sid=…; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`.
+2. The browser sends `Cookie: sid=…` with every request to that site.
+3. The server looks up the id. To log out, delete it from the store.
+
+The cookie flags matter: **HttpOnly** keeps JavaScript (and therefore XSS attacks, station P7) from reading it, **Secure** sends it only over HTTPS, and **SameSite=Lax** stops other sites from making requests with it, which blocks most cross-site request forgery.
+
+<Node title="Sign-up, log-in and a session cookie">
+
+```js
+import express from "./lib/mini-express.js";
+import { scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
+
+const users = new Map();            // email -> { email, hash }   (a database table in real life)
+const sessions = new Map();         // session id -> email
+
+const hash = (pw, salt = randomBytes(16)) => `${salt.toString("hex")}:${scryptSync(pw, salt, 32).toString("hex")}`;
+const check = (pw, stored) => {
+  const [salt, h] = stored.split(":");
+  return timingSafeEqual(scryptSync(pw, Buffer.from(salt, "hex"), 32), Buffer.from(h, "hex"));
+};
+const cookies = (req) => Object.fromEntries((req.headers.cookie ?? "").split(";").filter(Boolean).map((c) => c.trim().split("=")));
+
+const app = express();
+app.use(express.json());
+app.post("/signup", (req, res) => {
+  const { email, password } = req.body;
+  if (typeof email !== "string" || !email.includes("@") || typeof password !== "string" || password.length < 10)
+    return res.status(422).json({ error: "Need an email and a password of at least 10 characters" });
+  if (users.has(email.toLowerCase())) return res.status(409).json({ error: "That email is taken" });
+  users.set(email.toLowerCase(), { email, hash: hash(password) });
+  res.status(201).json({ email });
+});
+app.post("/login", (req, res) => {
+  const user = users.get(String(req.body.email).toLowerCase());
+  if (!user || !check(String(req.body.password), user.hash))
+    return res.status(401).json({ error: "Wrong email or password" });   // never say which one
+  const sid = randomBytes(32).toString("base64url");
+  sessions.set(sid, user.email);
+  res.setHeader("Set-Cookie", `sid=${sid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`);
+  res.json({ ok: true });
+});
+app.get("/me", (req, res) => {
+  const email = sessions.get(cookies(req).sid);
+  email ? res.json({ email }) : res.status(401).json({ error: "Not signed in" });
+});
+app.post("/logout", (req, res) => {
+  sessions.delete(cookies(req).sid);
+  res.setHeader("Set-Cookie", "sid=; Max-Age=0; Path=/");
+  res.status(204).send();
+});
+
+const server = app.listen(3000);
+const call = async (method, path, body, cookie) => {
+  const r = await fetch("http://localhost:3000" + path, { method, headers: { "Content-Type": "application/json", ...(cookie && { Cookie: cookie }) }, body: body && JSON.stringify(body) });
+  return { status: r.status, setCookie: r.headers.get("set-cookie"), body: r.status === 204 ? "" : await r.text() };
+};
+console.log((await call("POST", "/signup", { email: "ada@example.com", password: "short" })).body);
+console.log((await call("POST", "/signup", { email: "ada@example.com", password: "a long passphrase" })).status);
+console.log((await call("POST", "/login", { email: "ada@example.com", password: "wrong one" })).body);
+const login = await call("POST", "/login", { email: "Ada@Example.com", password: "a long passphrase" });
+const sid = login.setCookie.split(";")[0];
+console.log("cookie:", login.setCookie.replace(/=[^;]+/, "=…"));
+console.log((await call("GET", "/me", null, sid)).body);
+await call("POST", "/logout", null, sid);
+console.log((await call("GET", "/me", null, sid)).body);
+server.close();
+```
+
+</Node>
+
+In a real app, use a maintained library for sessions (`express-session` with a store, or your framework's built-in one) or an auth library such as Better Auth or Lucia's guides, rather than writing all of this yourself. Knowing what they do helps you configure them correctly.
+
+## Tokens: JSON Web Tokens
+
+The other common approach is a **token** the server signs and the client stores and sends, usually in an `Authorization: Bearer …` header. The most common format is the **JSON Web Token** (JWT): three base64url parts, `header.payload.signature`. The payload holds **claims** such as the user id (`sub`) and expiry time (`exp`); the signature is an HMAC (or a public-key signature) over the first two parts, so the server can check that nobody changed them without storing anything.
+
+<Node title="Signing and verifying a JWT by hand">
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+const SECRET = "a long random secret from an environment variable";
+
+function sign(payload, secret, ttlSeconds) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64({ alg: "HS256", typ: "JWT" });
+  const body = b64({ ...payload, iat: now, exp: now + ttlSeconds });
+  const sig = createHmac("sha256", secret).update(`${head}.${body}`).digest("base64url");
+  return `${head}.${body}.${sig}`;
+}
+
+function verify(token, secret) {
+  const [head, body, sig] = String(token).split(".");
+  const expected = createHmac("sha256", secret).update(`${head}.${body}`).digest();
+  const given = Buffer.from(sig ?? "", "base64url");
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new Error("bad signature");
+  if (JSON.parse(Buffer.from(head, "base64url")).alg !== "HS256") throw new Error("unexpected algorithm");
+  const claims = JSON.parse(Buffer.from(body, "base64url"));
+  if (claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("token expired");
+  return claims;
+}
+
+const token = sign({ sub: "user-42", role: "reader" }, SECRET, 900);
+console.log(token.split(".").map((p) => p.slice(0, 16) + "…").join("."));
+console.log("anyone can read the payload:", JSON.parse(Buffer.from(token.split(".")[1], "base64url")).role);
+console.log("verified:", verify(token, SECRET).sub);
+
+const [h, p, s] = token.split(".");
+const forged = `${h}.${b64({ sub: "user-42", role: "admin", exp: 9999999999 })}.${s}`;
+for (const [name, t] of [["forged role", forged], ["wrong secret", sign({ sub: "x" }, "guess", 60)], ["expired", sign({ sub: "x" }, SECRET, -1)]]) {
+  try { verify(t, SECRET); console.log(name, "accepted?!"); } catch (e) { console.log(name, "→", e.message); }
+}
+```
+
+</Node>
+
+JWTs are useful, especially between services, but they have well-known pitfalls:
+
+- The payload is **readable by anyone**; it's signed, not encrypted. Never put secrets in it.
+- You **can't easily revoke** one before it expires: keep access tokens short-lived (minutes) and use refresh tokens, or a deny list.
+- Verify properly with a maintained library (`jose`), always checking the algorithm, expiry and audience; some old libraries accepted `"alg": "none"`.
+- Storing tokens in `localStorage` exposes them to any XSS bug. For browser apps, a session cookie with HttpOnly is usually the simpler, safer choice.
+
+## Signing in with Google or GitHub: OAuth
+
+"Sign in with Google" uses **OAuth 2.0** with **OpenID Connect**: your app sends the user to Google, Google asks them to approve, then redirects back to your app with a one-time **code**, which your server exchanges (with a client secret) for tokens that say who the user is. You never see their Google password. The details (state parameters, PKCE, verifying the ID token) are easy to get wrong, so use a library such as Auth.js, Better Auth, Passport or your platform's SDK, and follow its guide.
+
+## Protecting a public API
+
+- **Validate all input** (station N5): type, length, format. Reject what you don't expect.
+- **Authorise every request**, not just authenticate: being signed in as Ada doesn't mean you may edit Grace's book. Check ownership on the server.
+- **Rate limiting**: limit how many requests each client (or each account, for log-in) may make per minute, to slow down password guessing and scraping. Answer `429 Too Many Requests` with `Retry-After`.
+- **CORS**: browsers stop a page on one origin from reading responses from another unless your server allows it with `Access-Control-Allow-Origin`. Allow only the origins you trust (never `*` with cookies). CORS protects users' browsers; it doesn't stop scripts or `curl` from calling your API.
+- **Security headers** such as `Content-Security-Policy`, `Strict-Transport-Security` and `X-Content-Type-Options: nosniff`; the `helmet` package sets sensible ones for Express.
+- **Errors**: log the details on the server, send clients a generic message. Don't reveal whether an email has an account on the log-in form.
+- **HTTPS everywhere**, secrets in environment variables, dependencies kept up to date (`npm audit`).
+
+<Callout kind="warn" title="Don't invent your own crypto">
+Writing your own password hashing, token format or encryption is how most security bugs start. The labs build small versions so you understand them; in real apps, use the platform's primitives (scrypt, `timingSafeEqual`) and well-reviewed libraries (`jose`, argon2, your framework's sessions).
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `parseCookies(header)`, which turns a `Cookie` request header into an object. Cookies are separated by `;`, each is `name=value` (split at the first `=` only, because values can contain `=`), whitespace around them is ignored, values are URL-decoded, and an empty or missing header gives `&#123;&#125;`.">
+
+```js
+function parseCookies(header) {
+  return Object.fromEntries(header.split(";").map((c) => c.split("=")));
+}
+```
+
+```js
+function parseCookies(header) {
+  const out = {};
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const name = part.slice(0, i).trim();
+    if (name) out[name] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+```
+
+```js
+return [
+  parseCookies("sid=abc123; theme=dark"),
+  parseCookies("token=a=b=c;  name=Ada%20Lovelace ;flag"),
+  parseCookies(""),
+  parseCookies(undefined),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `makeAuth(secret)`, which returns `&#123; issue, check &#125;`: `issue(userId)` returns a token `userId.expires.signature`, where `expires` is a time in milliseconds one hour from now and `signature` is an HMAC-SHA256 (base64url) of `userId.expires`; `check(token)` returns the user id if the signature is right (compared with `timingSafeEqual`) and the token hasn't expired, and `null` otherwise.">
+
+```js
+import { createHmac } from "node:crypto";
+
+function makeAuth(secret) {
+  return {
+    issue: (userId) => `${userId}.${Date.now() + 3600_000}.sig`,
+    check: (token) => token.split(".")[0],
+  };
+}
+```
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function makeAuth(secret) {
+  const sign = (data) => createHmac("sha256", secret).update(data).digest("base64url");
+  return {
+    issue(userId) {
+      const data = `${userId}.${Date.now() + 3600_000}`;
+      return `${data}.${sign(data)}`;
+    },
+    check(token) {
+      const parts = String(token).split(".");
+      if (parts.length !== 3) return null;
+      const [userId, expires, sig] = parts;
+      const want = Buffer.from(sign(`${userId}.${expires}`));
+      const got = Buffer.from(sig);
+      if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+      return Number(expires) > Date.now() ? userId : null;
+    },
+  };
+}
+```
+
+```js
+const { createHmac: hm } = __node("node:crypto");
+const auth = makeAuth("s3cret");
+const t = auth.issue("ada");
+const [u, e, s] = t.split(".");
+const old = `ada.${Date.now() - 1}`;
+return [
+  auth.check(t),
+  auth.check(`grace.${e}.${s}`),
+  auth.check(`${old}.${hm("sha256", "s3cret").update(old).digest("base64url")}`),
+  makeAuth("other").check(t),
+  auth.check("garbage"),
+  t.split(".").length,
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a CORS middleware factory `cors(allowed)` for the mini Express app: when the request's `Origin` header is in the `allowed` list, set `Access-Control-Allow-Origin` to that origin and `Vary: Origin`; for an `OPTIONS` preflight request from an allowed origin, also set `Access-Control-Allow-Methods: GET, POST, PATCH, DELETE` and `Access-Control-Allow-Headers: Content-Type, Authorization` and answer `204`. Requests from other origins get no CORS headers and continue normally." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const app = express();
+```
+
+```js
+function cors(allowed) {
+  return (req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    next();
+  };
+}
+app.use(cors(["https://books.example"]));
+app.get("/api/data", (req, res) => res.json({ ok: true }));
+const server = app.listen(3000);
+```
+
+```js
+function cors(allowed) {
+  return (req, res, next) => {
+    const origin = req.headers.origin;
+    if (!origin || !allowed.includes(origin)) return next();
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      return res.status(204).send();
+    }
+    next();
+  };
+}
+app.use(cors(["https://books.example"]));
+app.get("/api/data", (req, res) => res.json({ ok: true }));
+const server = app.listen(3000);
+```
+
+```js
+const ask = async (method, origin) => {
+  const r = await fetch("http://localhost:3000/api/data", { method, headers: origin ? { Origin: origin } : {} });
+  return [r.status, r.headers.get("access-control-allow-origin"), r.headers.get("vary"), r.headers.get("access-control-allow-methods")];
+};
+const out = [await ask("GET", "https://books.example"), await ask("GET", "https://evil.example"), await ask("OPTIONS", "https://books.example"), await ask("GET")];
+server.close();
+return out;
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why use scrypt, argon2 or bcrypt instead of SHA-256 for passwords?", ["They're shorter", "They're slow and memory-hungry on purpose, so guessing is expensive", "SHA-256 can be reversed", "They encrypt the password"], 1, "Fast hashes let attackers try billions of guesses a second."],
+  ["What is a salt for?", ["Encrypting the hash", "Making each user's hash different even for the same password", "Speeding up checks", "Storing the password"], 1, "It defeats precomputed tables and reveals nothing shared."],
+  ["What does the HttpOnly cookie flag do?", ["Sends it only over HTTP", "Stops page JavaScript from reading the cookie", "Makes it expire", "Encrypts it"], 1, "So an XSS bug can't steal the session."],
+  ["Who can read a JWT's payload?", ["Only the server", "Anyone who has the token: it's signed, not encrypted", "Nobody", "Only the user"], 1, "Never put secrets in it."],
+  ["What does CORS control?", ["Whether scripts on other origins may read your API's responses in a browser", "Who can call your API from curl", "Password strength", "Rate limits"], 0, "It's enforced by browsers, not servers."],
+]} />
+
+## Exercises
+
+### 1. Accounts for the book API
+Add sign-up, log-in and log-out to your book API from N5 and N6, with users in the database and sessions in a `sessions` table that expire after a week. Only signed-in users may add books, and only the user who added a book may change or delete it.
+
+### 2. Rate-limit the log-in
+Limit log-in attempts to 5 per 15 minutes per email address and per IP address, answering `429` with `Retry-After`. Test it with a loop of `fetch` calls, and think about how an attacker could abuse a per-email limit to lock someone out.
+
+### 3. Use the real libraries
+Rebuild the token part with the `jose` package (`SignJWT` and `jwtVerify`), and password hashing with the `argon2` package. Compare their options with what you wrote by hand, and read the OWASP Password Storage Cheat Sheet.

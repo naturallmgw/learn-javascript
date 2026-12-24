@@ -1,0 +1,359 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Databases from Node"
+track: n
+module: n6
+meta: "about 60 minutes · why a database · SQLite with node:sqlite · prepared statements and parameters · SQL injection · transactions · a data-access layer · migrations · PostgreSQL with connection pools · MongoDB · ORMs and query builders · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A JSON file works for a to-do list, but real apps need data that many requests can read and change at once, safely, without loading everything into memory. That's a database's job. This station connects Node to SQLite, which is built into Node, shows the habits that keep your data safe, and compares PostgreSQL, MongoDB and the libraries people use on top of them. The book API gets a real database."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n6-params" wide caption="Building SQL by gluing in user input lets that input rewrite your query. A prepared statement sends the SQL and the values separately, so a value can never be read as SQL." />
+
+## Why a database
+
+A file is read and written whole. Two requests that change it at the same moment can overwrite each other's changes, and searching it means reading all of it. A database keeps data on disk in a form it can search quickly (with **indexes**), lets many clients read and write at once without corrupting anything (with **transactions**), and enforces rules you give it (types, required fields, unique values, links between tables).
+
+The two big families are **relational** (SQL) databases such as SQLite, PostgreSQL and MySQL, where data lives in tables with a fixed set of columns, and **document** databases such as MongoDB, which store JSON-like documents. If you're unsure, start with SQL. (For the databases themselves in depth, there's a whole course on this site's hub; this station is about using them from Node.)
+
+## SQLite with node:sqlite
+
+**SQLite** is a whole SQL database in a single file, with no server to install. It's built into recent Node versions as `node:sqlite` (still marked experimental, but stable to use). Open a database, then run SQL:
+
+- `db.exec(sql)` runs statements that return nothing, such as `CREATE TABLE`.
+- `db.prepare(sql)` compiles a statement with `?` placeholders once; then `.run(...values)` executes it, `.get(...values)` returns the first row and `.all(...values)` returns every row as objects.
+
+<Node title="A first database" auto="no">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+
+const db = new DatabaseSync(":memory:");          // or a file: new DatabaseSync("data/app.db")
+db.exec(`
+  CREATE TABLE books (
+    id     INTEGER PRIMARY KEY,
+    title  TEXT NOT NULL,
+    author TEXT NOT NULL,
+    year   INTEGER CHECK (year > 1400)
+  )
+`);
+
+const insert = db.prepare("INSERT INTO books (title, author, year) VALUES (?, ?, ?)");
+insert.run("Eloquent JavaScript", "Marijn Haverbeke", 2024);
+insert.run("Node.js Design Patterns", "Mario Casciaro", 2020);
+const result = insert.run("You Don't Know JS Yet", "Kyle Simpson", 2020);
+console.log(result);                               // how many rows changed, and the new id
+
+const byYear = db.prepare("SELECT title FROM books WHERE year = ? ORDER BY title");
+console.log(byYear.all(2020).map((r) => r.title));
+console.log(db.prepare("SELECT * FROM books WHERE id = ?").get(1));
+console.log(db.prepare("SELECT count(*) AS n, min(year) AS oldest FROM books").get());
+
+try { insert.run("No author", null, 2020); } catch (e) { console.log("refused:", e.message); }
+```
+
+</Node>
+
+The rows come back as plain objects without a prototype, which Node prints as `[Object: null prototype]`; use them like any object. Press **Run** on the database labs: the first run downloads SQLite (about 700 KB).
+
+## Never build SQL from strings
+
+The single most important habit: **pass values as parameters, never paste them into the SQL text**. If a value comes from a user and you build the query with a template string, the user can end your string and write their own SQL. That's **SQL injection**, and it's how countless sites have lost their data.
+
+<Node title="SQL injection, and the fix" auto="no">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, secret TEXT)");
+db.exec("INSERT INTO users (name, secret) VALUES ('ada', 'a1'), ('grace', 'g2'), ('linus', 'l3')");
+
+function findUnsafe(name) {
+  return db.prepare(`SELECT name, secret FROM users WHERE name = '${name}'`).all();   // DON'T
+}
+function findSafe(name) {
+  return db.prepare("SELECT name, secret FROM users WHERE name = ?").all(name);
+}
+
+const attack = "x' OR '1'='1";
+console.log("unsafe, normal input:", findUnsafe("ada").length, "row");
+console.log("unsafe, attack:      ", findUnsafe(attack).map((u) => `${u.name}:${u.secret}`));
+console.log("safe, attack:        ", findSafe(attack));
+
+// named parameters read well when there are many values
+const find = db.prepare("SELECT name FROM users WHERE name LIKE :pattern AND id >= :min");
+console.log(find.all({ pattern: "%a%", min: 2 }));
+```
+
+</Node>
+
+Every database library supports parameters: `?` in SQLite and MySQL, `$1, $2` in PostgreSQL, `:name` named parameters in several. ORMs and query builders use them for you.
+
+## Transactions
+
+Some changes must happen together or not at all: moving money takes it from one account and adds it to another. A **transaction** groups statements: `BEGIN`, then the statements, then `COMMIT` to keep them all, or `ROLLBACK` to undo them all if anything fails.
+
+```js
+function transaction(db, work) {
+  db.exec("BEGIN");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+```
+
+Transactions also make bulk inserts much faster: thousands of inserts inside one transaction write to disk once instead of thousands of times.
+
+## A data-access layer
+
+Keep SQL out of your route handlers. Put it in one module, a **repository** (or data-access layer), with plain functions such as `listBooks`, `getBook`, `createBook`. Routes call those functions and know nothing about SQL, which makes both easier to test and to change.
+
+<Node title="Build: the book store on a real database file" auto="no">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+import { stat } from "node:fs/promises";
+
+function openBookStore(file) {
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE IF NOT EXISTS books (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL, year INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.exec("CREATE INDEX IF NOT EXISTS books_author ON books (author)");
+  const q = {
+    list: db.prepare("SELECT id, title, author, year FROM books WHERE (:author IS NULL OR author LIKE :author) ORDER BY id"),
+    get: db.prepare("SELECT id, title, author, year FROM books WHERE id = ?"),
+    insert: db.prepare("INSERT INTO books (title, author, year) VALUES (?, ?, ?)"),
+    remove: db.prepare("DELETE FROM books WHERE id = ?"),
+  };
+  return {
+    list: ({ author } = {}) => q.list.all({ author: author ? `%${author}%` : null }),
+    get: (id) => q.get.get(id) ?? null,
+    create: ({ title, author, year = null }) => q.get.get(q.insert.run(title, author, year).lastInsertRowid),
+    remove: (id) => q.remove.run(id).changes > 0,
+    importMany(rows) {
+      db.exec("BEGIN");
+      try { for (const r of rows) q.insert.run(r.title, r.author, r.year ?? null); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+    },
+    close: () => db.close(),
+  };
+}
+
+let store = openBookStore("data/app.db");
+store.importMany([
+  { title: "Eloquent JavaScript", author: "Marijn Haverbeke", year: 2024 },
+  { title: "JavaScript: The Definitive Guide", author: "David Flanagan", year: 2020 },
+]);
+console.log(store.create({ title: "Learning Node", author: "You" }));
+store.close();
+
+store = openBookStore("data/app.db");          // reopen: the data is still there
+console.log(store.list().map((b) => `${b.id}. ${b.title}`));
+console.log(store.list({ author: "flan" }), store.remove(2), store.get(2));
+console.log("database file:", (await stat("data/app.db")).size, "bytes");
+store.close();
+```
+
+</Node>
+
+Plug those functions into the Express routes from station N5 and the book API keeps its data across restarts.
+
+## Migrations
+
+Your tables will change: a new column, a new index. A **migration** is a numbered script that moves the database from one version to the next, kept in your repository and run in order on every machine, so everyone's database has the same shape. SQLite even has a built-in place for the version number, `PRAGMA user_version`. Tools such as Prisma Migrate, Drizzle Kit and Knex have migration runners; challenge 3 has you write a small one.
+
+## PostgreSQL, MongoDB and ORMs
+
+For a production web app with many users, most teams choose **PostgreSQL**, a database server. From Node you use the `pg` package with a **connection pool**: opening a connection is slow, so the pool keeps a few open and lends them to requests.
+
+```js
+import pg from "pg";
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+const { rows } = await pool.query("SELECT * FROM books WHERE author = $1", [author]);   // async, $1 parameters
+```
+
+**MongoDB** stores documents; with the official driver or **Mongoose** (which adds schemas):
+
+```js
+import { MongoClient } from "mongodb";
+const client = new MongoClient(process.env.MONGO_URL);
+const books = client.db("shop").collection("books");
+await books.insertOne({ title: "Eloquent JavaScript", tags: ["js", "beginner"] });
+const recent = await books.find({ year: { $gte: 2020 } }).sort({ year: -1 }).toArray();
+```
+
+**ORMs** and **query builders** let you work with JavaScript objects and functions instead of SQL strings, and give you types and migrations: **Prisma** (a schema file that generates a typed client), **Drizzle** (SQL-like TypeScript), **Kysely** and **Knex** (query builders), **Sequelize** and **TypeORM** (classic ORMs). They're convenient, but learn enough SQL to know what they generate: slow queries and the "N+1 problem" (one query per item in a loop) come from not looking.
+
+<Callout kind="warn" title="Connection strings are secrets">
+A database URL contains a password. Keep it in an environment variable, never in your code or in git, and give the app's database user only the permissions it needs.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `findBooks(db, filters)` that returns titles of books matching all the filters given: `author` (a case-insensitive part of the name), `minYear` and `maxYear`, sorted by year, then title. Build the WHERE clause from the filters that are present, but pass every value as a parameter, never in the SQL text." parts="setup start sol check">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, author TEXT, year INTEGER)");
+const add = db.prepare("INSERT INTO books (title, author, year) VALUES (?, ?, ?)");
+for (const [t, a, y] of [["Eloquent JavaScript", "Marijn Haverbeke", 2024], ["Node.js Design Patterns", "Mario Casciaro", 2020], ["YDKJS Yet", "Kyle Simpson", 2020], ["JS: The Good Parts", "Douglas Crockford", 2008], ["Mostly Adequate Guide", "Brian Lonsdorf", 2015]]) add.run(t, a, y);
+```
+
+```js
+function findBooks(db, filters) {
+  return db.prepare(`SELECT title FROM books WHERE author LIKE '%${filters.author}%'`).all().map((r) => r.title);
+}
+```
+
+```js
+function findBooks(db, { author, minYear, maxYear } = {}) {
+  const where = [], params = [];
+  if (author) { where.push("lower(author) LIKE ?"); params.push(`%${author.toLowerCase()}%`); }
+  if (minYear != null) { where.push("year >= ?"); params.push(minYear); }
+  if (maxYear != null) { where.push("year <= ?"); params.push(maxYear); }
+  const sql = `SELECT title FROM books ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY year, title`;
+  return db.prepare(sql).all(...params).map((r) => r.title);
+}
+```
+
+```js
+add.run("Irish Tales", "Sean O'Neil", 2019);
+let attack;
+try { attack = findBooks(db, { author: "x' OR '1'='1" }); } catch (e) { attack = "crashed: " + e.message; }
+return [findBooks(db, { author: "MAR" }), findBooks(db, { minYear: 2015, maxYear: 2020 }), findBooks(db, {}), attack, findBooks(db, { author: "o'neil" })];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `transfer(db, from, to, amount)` that moves money between accounts inside a transaction: if `amount` isn't positive, or the sender would go below zero, or either account doesn't exist, throw an Error and leave every balance unchanged. Return the two new balances as `[fromBalance, toBalance]`." parts="setup start sol check">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE accounts (id TEXT PRIMARY KEY, balance INTEGER NOT NULL)");
+db.exec("INSERT INTO accounts VALUES ('ada', 100), ('grace', 50)");
+const balances = () => db.prepare("SELECT id, balance FROM accounts ORDER BY id").all().map((r) => `${r.id}:${r.balance}`).join(" ");
+```
+
+```js
+function transfer(db, from, to, amount) {
+  db.prepare("UPDATE accounts SET balance = balance - ? WHERE id = ?").run(amount, from);
+  db.prepare("UPDATE accounts SET balance = balance + ? WHERE id = ?").run(amount, to);
+}
+```
+
+```js
+function transfer(db, from, to, amount) {
+  if (!(amount > 0)) throw new Error("Amount must be positive");
+  db.exec("BEGIN");
+  try {
+    const take = db.prepare("UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ?").run(amount, from, amount);
+    if (take.changes !== 1) throw new Error("Not enough money, or no such sender");
+    const give = db.prepare("UPDATE accounts SET balance = balance + ? WHERE id = ?").run(amount, to);
+    if (give.changes !== 1) throw new Error("No such receiver");
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  const get = db.prepare("SELECT balance FROM accounts WHERE id = ?");
+  return [get.get(from).balance, get.get(to).balance];
+}
+```
+
+```js
+const out = [];
+const tryIt = (...a) => { try { out.push(transfer(db, ...a)); } catch (e) { out.push("refused"); } out.push(balances()); };
+tryIt("ada", "grace", 30);
+tryIt("grace", "ada", 500);
+tryIt("ada", "nobody", 10);
+tryIt("ada", "grace", -5);
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `migrate(db, migrations)`: `migrations` is an array of SQL strings, where index 0 brings the database to version 1, index 1 to version 2, and so on. Read the current version with `PRAGMA user_version`, run only the migrations not yet applied (each in its own transaction, setting `PRAGMA user_version = N` inside it), and return the list of versions it applied." parts="setup start sol check">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+const migrations = [
+  "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+  "ALTER TABLE books ADD COLUMN year INTEGER",
+  "CREATE INDEX books_year ON books (year)",
+];
+```
+
+```js
+function migrate(db, migrations) {
+  for (const sql of migrations) db.exec(sql);
+  return migrations.map((m, i) => i + 1);
+}
+```
+
+```js
+function migrate(db, migrations) {
+  const current = db.prepare("PRAGMA user_version").get().user_version;
+  const applied = [];
+  for (let v = current; v < migrations.length; v++) {
+    db.exec("BEGIN");
+    try {
+      db.exec(migrations[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec("COMMIT");
+      applied.push(v + 1);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  return applied;
+}
+```
+
+```js
+const db = new DatabaseSync(":memory:");
+const first = migrate(db, migrations.slice(0, 2));
+const second = migrate(db, migrations);
+const third = migrate(db, migrations);
+const cols = db.prepare("PRAGMA table_info(books)").all().map((c) => c.name);
+return [first, second, third, db.prepare("PRAGMA user_version").get().user_version, cols];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What's the safe way to put a user's input into a SQL query?", ["A template string", "Escape quotes by hand", "Pass it as a parameter to a prepared statement", "Base64-encode it"], 2, "The database then never reads the value as SQL."],
+  ["What does a transaction guarantee?", ["Faster queries", "Its statements all take effect, or none do", "No other program can read the database", "Automatic backups"], 1, "COMMIT keeps them all, ROLLBACK undoes them all."],
+  ["Why use a connection pool with PostgreSQL?", ["It encrypts data", "Opening connections is slow, so a few are kept open and shared", "It's required by SQL", "It caches query results"], 1, "Requests borrow a connection and give it back."],
+  ["What is a migration?", ["Moving to another host", "A numbered script that changes the database's structure from one version to the next", "A backup", "An ORM"], 1, "Everyone runs the same migrations in order."],
+  ["What's the N+1 problem?", ["A SQL syntax error", "Running one query per item in a loop instead of one query for all", "Too many indexes", "An off-by-one bug"], 1, "Fetch related data in one query (a JOIN or WHERE id IN …)."],
+]} />
+
+## Exercises
+
+### 1. The book API, stored
+Wire the station's book store into the Express book API from N5, with the database file path from an environment variable. Restart the server and check that your books survive.
+
+### 2. Try PostgreSQL
+Run PostgreSQL locally (with Docker: `docker run -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres`, or a free hosted database), connect with `pg`, and port the book store to it. Note what changed: async calls, `$1` parameters, `RETURNING id`.
+
+### 3. An ORM, honestly compared
+Rebuild the book store with Prisma or Drizzle. Turn on query logging and compare the SQL it generates with what you wrote by hand. Write down one thing the ORM made easier and one it made harder.
