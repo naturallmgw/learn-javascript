@@ -1,0 +1,8 @@
+---
+// A TypeScript challenge: code blocks for start, sol and check (check is JavaScript run after
+// the compiled code, returning a value). It passes with no type errors and the same check value.
+const { ask, parts = 'start sol check' } = Astro.props;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const askHtml = esc(ask).replace(/``\s?([\s\S]*?)\s?``|`([^`]+)`/g, (m, a, b) => '<code>' + (a ?? b) + '</code>');
+---
+<div class="ts-ch chal" data-parts={parts} data-ask-html={askHtml}><p class="ch-ask" set:html={askHtml} /><div class="ch-code"><slot /></div></div>

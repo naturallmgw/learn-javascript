@@ -1,0 +1,245 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Why TypeScript"
+track: t
+module: t1
+meta: "about 45 minutes · what types catch · how TypeScript compiles to JavaScript · the playground and tsc · type annotations · type inference · any versus unknown · reading type errors · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "TypeScript is JavaScript with types: you say what kind of value each variable, parameter and property holds, and a checker tells you about mistakes before the code ever runs. Most large JavaScript projects now use it. Welcome to the Teal line. In this first station you'll see what TypeScript catches, how it turns into plain JavaScript, and how to read its error messages, in labs that run the real TypeScript compiler in your browser."
+---
+import Fig from '../../components/Fig.astro';
+import Ts from '../../components/Ts.astro';
+import TsCh from '../../components/TsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="t1-compile" wide caption="The TypeScript compiler, tsc, reads your .ts files and does two jobs: it checks the types and reports errors, and it writes plain JavaScript with the types removed. The browser or Node only ever runs the JavaScript." />
+
+## What types catch
+
+JavaScript happily runs code that can't possibly work, and only fails when that line runs, perhaps in a user's browser weeks later:
+
+```js
+function total(items) {
+  return items.reduce((sum, item) => sum + item.price, 0);
+}
+total({ price: 5 });         // TypeError at run time: items.reduce is not a function
+user.adress.city;            // typo: TypeError, or silently undefined
+"5" * 2 + "1";               // "101": no error at all, just a wrong answer
+```
+
+TypeScript adds a **type checker** that reads your code without running it and reports these mistakes as you type. That catches typos, missing `null` checks, wrong arguments and misremembered property names. Just as valuable: your editor now *knows* what every value is, so autocomplete, "go to definition" and safe renaming work across the whole project. Types also document what a function expects, in a form that can't go out of date.
+
+The labs on this line run the real TypeScript compiler in your browser. Press **Check and run**: type errors are listed first, then the compiled JavaScript runs. (The first run downloads the compiler, about 3 MB.)
+
+<Ts title="Your first type error" expect="error">
+
+```ts
+function total(items: { name: string; price: number }[]): number {
+  return items.reduce((sum, item) => sum + item.price, 0);
+}
+
+const cart = [
+  { name: "Tea", price: 3.5 },
+  { name: "Rice", price: 2 },
+];
+console.log(total(cart));
+console.log(total({ name: "Oil", price: 6 }));  // wrong kind of argument
+console.log(cart[0].prcie);                       // typo
+```
+
+</Ts>
+
+TypeScript reported both mistakes with their line numbers, without running anything. The JavaScript still ran afterwards and crashed at the very call TypeScript warned about. `tsc` behaves the same way: by default, type errors don't stop compilation, they warn you. In a real project your build or CI step refuses to continue while there are errors.
+
+## TypeScript is JavaScript plus types
+
+Every JavaScript program is (almost always) a valid TypeScript program; TypeScript only **adds** syntax for types. The compiler then **erases** the types and outputs ordinary JavaScript. There's no TypeScript at run time: types can't check data arriving from a server or a user while the app is running (for that you validate with code, station P7 and T6).
+
+You add types with **annotations** after a colon:
+
+```ts
+let count: number = 0;
+const names: string[] = ["Ada", "Grace"];
+function greet(name: string, excited: boolean): string {
+  return `Hello, ${name}${excited ? "!" : "."}`;
+}
+```
+
+## Ways to run TypeScript
+
+- **The TypeScript Playground** (typescriptlang.org/play) runs in the browser, shows the JavaScript output next to your code and lets you share examples. Great for experiments.
+- **`tsc`**, the compiler: `npm install -D typescript`, then `npx tsc --init` makes a `tsconfig.json`, and `npx tsc` checks and compiles your project. `npx tsc --noEmit` only checks.
+- **Build tools** such as Vite (station P3) and frameworks compile `.ts` files for you, very fast, by stripping the types without checking them; run `tsc --noEmit` alongside to check.
+- **Node.js** can now run `.ts` files directly (`node app.ts`) by stripping types, for code that uses only erasable syntax (station T6).
+
+## Inference: you don't annotate everything
+
+TypeScript **infers** types from values. `let count = 0` is already a `number`; `const names = ["Ada"]` is a `string[]`; a function's return type is worked out from its `return` statements. Hover over a name in an editor to see what TypeScript thinks it is. The usual style is to annotate **function parameters** (TypeScript can't guess what callers will pass) and let inference do the rest.
+
+<Ts title="Inference does most of the work">
+
+```ts
+let count = 0;                       // inferred: number
+const names = ["Ada", "Grace"];      // inferred: string[]
+const user = { name: "Linus", age: 54 }; // inferred: { name: string; age: number }
+
+function average(values: number[]) { // only the parameter is annotated
+  return values.reduce((a, b) => a + b, 0) / values.length; // inferred return: number
+}
+
+const shout = names.map((n) => n.toUpperCase()); // n is a string: toUpperCase is known
+console.log(average([3, 4, 8]), shout, user.age + count);
+
+// typeof in a type position asks TypeScript what it inferred:
+type User = typeof user;
+const another: User = { name: "Grace", age: 85 };
+console.log(another);
+```
+
+</Ts>
+
+## any and unknown
+
+Sometimes you don't know a value's type, such as data parsed from JSON. TypeScript has two "anything" types, with opposite attitudes:
+
+- **`any`** switches the checker off for that value. You can do anything with it, and mistakes go unnoticed. It's an escape hatch, and it spreads: whatever you compute from an `any` is `any` too.
+- **`unknown`** means "could be anything, so prove what it is before using it". You must **narrow** it first, with checks such as `typeof` (station T2).
+
+Prefer `unknown` for values from outside your program. `JSON.parse` returns `any` for historical reasons, so assign its result to an `unknown` (or a type you then validate).
+
+<Ts title="any versus unknown" expect="error">
+
+```ts
+const fromServer: any = JSON.parse('{"name":"Ada"}');
+console.log(fromServer.nmae);   // no type error, but the typo gives undefined
+
+const safer: unknown = JSON.parse('{"name":"Ada"}');
+console.log(safer.name);                     // type error: prove what it is first
+
+if (typeof safer === "object" && safer !== null && "name" in safer && typeof safer.name === "string") {
+  console.log("checked:", safer.name.toUpperCase());
+}
+```
+
+</Ts>
+
+The `any` line compiles cleanly, and the typo quietly gives `undefined` when it runs. The `unknown` line was stopped by the checker; after the checks, TypeScript lets you use `safer.name` as a string.
+
+## Reading type errors
+
+Type errors can look intimidating, but they follow a pattern: **what** was wrong, **where**, and **why** it doesn't fit, often with a suggestion. Read them from the top:
+
+```text
+error TS2345: Argument of type '{ name: string; price: number; }' is not assignable
+to parameter of type '{ name: string; price: number; }[]'.
+```
+
+says: "you passed one object, but this parameter wants an array of them". Long messages nest: each indented line explains the line above in more detail, so the last line is usually the precise mismatch. The `TS` number (`TS2345`) is searchable.
+
+<Callout kind="tip" title="Strict from the start">
+Turn on `"strict": true` in `tsconfig.json` for every new project (the labs here use it). It enables the checks that catch the most bugs, especially `strictNullChecks`, which makes `null` and `undefined` separate types you must handle. Adding strictness later to a big codebase is much more work.
+</Callout>
+
+## Challenges
+
+<TsCh ask="This code has type errors. Fix them so it compiles with no errors and `summary` returns `3 items, total 9.50`. Keep the annotations; fix the code that uses them wrongly.">
+
+```ts
+interface Item { name: string; price: number; qty: number }
+
+function summary(items: Item[]): string {
+  const count = items.reduce((n, i) => n + i.qty, 0);
+  const total = items.reduce((s, i) => s + i.price * i.qty, "0");
+  return `${count} items, total ${total.toFixed(2)}`;
+}
+
+const basket: Item[] = [
+  { name: "Tea", price: 2.5, qty: "2" },
+  { name: "Oil", price: 4.5 },
+];
+```
+
+```ts
+interface Item { name: string; price: number; qty: number }
+
+function summary(items: Item[]): string {
+  const count = items.reduce((n, i) => n + i.qty, 0);
+  const total = items.reduce((s, i) => s + i.price * i.qty, 0);
+  return `${count} items, total ${total.toFixed(2)}`;
+}
+
+const basket: Item[] = [
+  { name: "Tea", price: 2.5, qty: 2 },
+  { name: "Oil", price: 4.5, qty: 1 },
+];
+```
+
+```js
+return summary(basket);
+```
+
+</TsCh>
+
+<TsCh ask="Add parameter and return type annotations to `fullName` (it takes a first name, a last name and an optional middle initial, all strings, and returns a string) so the file has no errors under strict mode and `fullName(&quot;Ada&quot;, &quot;Lovelace&quot;, &quot;K&quot;)` gives `Ada K. Lovelace`.">
+
+```ts
+function fullName(first, last, middle) {
+  return middle ? `${first} ${middle}. ${last}` : `${first} ${last}`;
+}
+```
+
+```ts
+function fullName(first: string, last: string, middle?: string): string {
+  return middle ? `${first} ${middle}. ${last}` : `${first} ${last}`;
+}
+```
+
+```js
+return [fullName("Ada", "Lovelace", "K"), fullName("Grace", "Hopper")];
+```
+
+</TsCh>
+
+<TsCh ask="`parseAge` receives `unknown` data. Without using `any` or `as`, narrow it so the function returns the value when it is a whole number from 0 to 150, and `null` otherwise.">
+
+```ts
+function parseAge(input: unknown): number | null {
+  return input >= 0 && input <= 150 ? input : null;
+}
+```
+
+```ts
+function parseAge(input: unknown): number | null {
+  if (typeof input !== "number" || !Number.isInteger(input)) return null;
+  return input >= 0 && input <= 150 ? input : null;
+}
+```
+
+```js
+return [parseAge(36), parseAge(-1), parseAge("36"), parseAge(12.5), parseAge(null), parseAge(150)];
+```
+
+</TsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What happens to TypeScript types when the code runs?", ["They're checked again", "They've been erased: only JavaScript runs", "The browser uses them to go faster", "They throw errors"], 1, "Types exist while writing and building; at run time it's plain JavaScript."],
+  ["What does `let count = 0` get as its type?", ["any", "unknown", "number", "0 or null"], 2, "TypeScript infers number from the value."],
+  ["Which type makes you prove what a value is before using it?", ["any", "unknown", "never", "object"], 1, "any switches checking off; unknown forces you to narrow."],
+  ["By default, does `tsc` still produce JavaScript when there are type errors?", ["No, never", "Yes, it reports errors and still writes output", "Only for warnings", "Only in strict mode"], 1, "noEmitOnError changes that; CI usually fails on errors."],
+  ["What can't TypeScript check?", ["Typos in property names", "Wrong argument types", "Whether JSON from a server really has the shape you expect at run time", "Missing null checks"], 2, "That data only arrives when the program runs; validate it in code."],
+]} />
+
+## Exercises
+
+### 1. Add types to a small script and fix what it finds
+Take a JavaScript file you wrote earlier in this course (for example the shopping list or contact book from the Red line). Rename it to `.ts`, paste it into the TypeScript Playground with strict mode on, add types to the function parameters, and fix every error it reports. Write down which errors were real bugs.
+
+### 2. Set up tsc
+In a new folder, run `npm init -y`, `npm install -D typescript` and `npx tsc --init`. Write `src/index.ts` with a deliberate type error, run `npx tsc`, read the error, fix it, and look at the JavaScript it produced.
+
+### 3. Spot the inference
+In an editor with TypeScript support (VS Code has it built in, even for `.js` files), hover over ten different variables and function calls in a project and note the types TypeScript inferred. Find one where the inferred type surprised you and explain why.

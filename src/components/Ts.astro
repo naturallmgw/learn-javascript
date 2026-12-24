@@ -1,0 +1,7 @@
+---
+// A TypeScript lab. Write the starting code as a ```ts block inside it. The code is type-checked
+// with the real TypeScript compiler and then run. It waits for Check and run unless auto="yes".
+// expect="error" tells tools/check.mjs that type errors are there on purpose.
+const { title = 'Try it', auto } = Astro.props;
+---
+<div class="ts-lab lab" data-title={title} data-auto={auto}><slot /></div>

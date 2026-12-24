@@ -11,12 +11,19 @@ import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import { RUNTIME } from '../src/scripts/runtime.js';
 import { page } from '../src/scripts/page.js';
+import { makeCompiler } from '../src/scripts/tscompile.js';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const root = path.resolve(here, '..');
 const req = createRequire(path.join(process.env.JSTOOLS || '/tmp/jstools/node_modules', 'x.js'));
 let JSDOM = null;
 try { ({ JSDOM } = req('jsdom')); } catch (e) { console.log('(jsdom not found: page labs are not run)'); }
+
+let tsCompile = null;
+function compileTs(code) {
+  if (!tsCompile) tsCompile = makeCompiler(req('typescript'), JSON.parse(fs.readFileSync(path.join(root, 'public/ts/es2023.json'), 'utf8')));
+  return tsCompile(code);
+}
 
 const SHIM = `
 const { parentPort } = require('node:worker_threads');
@@ -127,6 +134,34 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
     if (b.a.expect === 'error') { if (!failed) err(`lab at line ${b.line} should show an error but didn't`); }
     else if (failed) err(`lab at line ${b.line}: ${r.err || r.out.find((o) => o.k === 'error').s}`);
     if (verbose) console.log(`-- ${slug}:${b.line}\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'Ts')) {
+    labs++;
+    if (b.a.nocheck) continue;
+    const c = compileTs(b.code[0] || '');
+    const te = c.diags.map((d) => `line ${d.line}: ${d.message}`).join('; ');
+    if (b.a.expect === 'error') { if (!c.diags.length) err(`TS lab at line ${b.line} should show a type error but has none`); }
+    else if (c.diags.length) err(`TS lab at line ${b.line} has type errors: ${te}`);
+    const r = await runJs(c.js);
+    const failed = r.err || r.out.some((o) => o.k === 'error' && /^Uncaught/.test(o.s));
+    if (failed && b.a.expect !== 'error') err(`TS lab at line ${b.line}: ${r.err || r.out.find((o) => o.k === 'error').s}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} (ts)${te ? '\n  types: ' + te : ''}\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'TsCh')) {
+    chs++;
+    const names = (b.a.parts || 'start sol check').split(/\s+/);
+    const p = Object.fromEntries(names.map((n, i) => [n, b.code[i]]));
+    if (names.some((n) => p[n] === undefined)) { err(`TS challenge at line ${b.line} has ${b.code.length} code blocks, expected ${names.length}`); continue; }
+    if (!b.a.ask) err(`TS challenge at line ${b.line} has no ask`);
+    const cs = compileTs(p.sol);
+    if (cs.diags.length) { err(`TS answer at line ${b.line} has type errors: ${cs.diags.map((d) => `line ${d.line}: ${d.message}`).join('; ')}`); continue; }
+    const want = await runJs(cs.js, { check: p.check });
+    if (want.err) { err(`TS answer fails at line ${b.line}: ${want.err}\n${show(want)}`); continue; }
+    if (['[]', 'undefined', 'null', undefined].includes(want.value)) err(`empty TS answer at line ${b.line}: ${want.value}`);
+    const c0 = compileTs(p.start);
+    const got = await runJs(c0.js, { check: p.check });
+    if (!c0.diags.length && !got.err && got.value === want.value) err(`TS start already passes at line ${b.line}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} ts answer ${want.value}\n   start: ${c0.diags.length ? c0.diags.length + ' type errors: ' + c0.diags.map((d) => d.message).join(' | ') : got.err || got.value}`);
   }
   for (const b of blocksOf(src, 'JsCh')) {
     chs++;
