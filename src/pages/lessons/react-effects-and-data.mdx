@@ -1,0 +1,580 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "React effects and data"
+track: r
+module: r3
+meta: "about 70 minutes · rendering stays pure · useEffect and its dependency list · cleanup · fetching data · loading and error states · race conditions · custom hooks · useRef · useMemo and useCallback · useReducer · context · when you need a state library · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Components so far only turned state into UI. Real apps also talk to the world outside React: they load data, start timers, listen to the window and remember things between renders. This station covers the hooks for that, the bugs that come with them, and how to package the pattern into your own hooks. You'll build a list that loads, caches and searches data."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r3-effects" wide caption="React first calls your component to find out what to show (render), then updates the page (commit), then runs your effects. Before an effect runs again, or when the component goes away, its cleanup runs." />
+
+## Rendering stays pure
+
+A component function should be **pure**: given the same props and state it returns the same JSX, and it changes nothing outside itself while doing so. React may call it many times, at moments you don't control, and may throw a render away. So you never fetch, start a timer or touch the DOM in the body of a component.
+
+Work that reaches outside React belongs in one of two places:
+
+- an **event handler**, when the work is caused by something the user did (a click, a submit), or
+- an **effect**, when the work is caused by the component being on screen with certain values: keeping a connection open, loading the data for the current id, setting the page title.
+
+## useEffect
+
+`useEffect(setup, dependencies)` runs `setup` after React has updated the page. The **dependency list** says when to run it again:
+
+| Dependency list | When the effect runs |
+| --- | --- |
+| `[a, b]` | after the first render, then whenever `a` or `b` changed |
+| `[]` | once, after the first render |
+| left out | after every render (rarely what you want) |
+
+If `setup` returns a function, that's the **cleanup**. React calls it before running the effect again and when the component is removed, so every timer you start is stopped and every listener you add is removed.
+
+<Dom title="Effects, dependencies and cleanup" mode="react" height="200">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+function Clock() {
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    console.log("effect: start the timer");
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => {                       // cleanup
+      console.log("cleanup: stop the timer");
+      clearInterval(id);
+    };
+  }, []);                                // [] = only when the clock appears
+  return <p>🕒 {now.toLocaleTimeString()}</p>;
+}
+
+function WindowWidth() {
+  const [width, setWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return <p>The frame is {width}px wide. Resize the window to see it change.</p>;
+}
+
+function App() {
+  const [showClock, setShowClock] = useState(true);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    document.title = `Clicked ${count} times`;
+    console.log("title effect ran for count", count);
+  }, [count]);                           // runs again only when count changes
+  return (
+    <>
+      <button onClick={() => setShowClock((s) => !s)}>{showClock ? "Hide" : "Show"} clock</button>{" "}
+      <button onClick={() => setCount((c) => c + 1)}>Clicked {count}</button>
+      {showClock && <Clock />}
+      <WindowWidth />
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+</Dom>
+
+Hide the clock and watch the console: the cleanup stops the timer. Without it the interval would go on ticking, and calling `setNow` on a component that's gone. Clicking the counter re-runs only the title effect, because only its dependency changed.
+
+<Callout kind="note" title="Effects running twice">
+In development, `<StrictMode>` (which Vite's template turns on) mounts every component, unmounts it and mounts it again, so each effect runs, cleans up and runs again. It does this on purpose: an effect whose cleanup is missing or wrong shows its bug straight away. Production builds run each effect once.
+</Callout>
+
+The rule for the dependency list is simple: **list every value from the component that the effect uses** (props, state, and functions or objects defined in the component). The `react-hooks/exhaustive-deps` lint rule, on by default in Vite's template, tells you when you've missed one. Leaving one out doesn't make the effect "run less", it makes it use stale values.
+
+## Fetching data
+
+Loading data is the most common effect, and it has three things to get right:
+
+1. **Loading and error states.** The request takes time and can fail, so keep both in state and show them.
+2. **Race conditions.** If the user changes the query while a request is still out, an old, slow response can arrive *after* the new one and overwrite it. The cleanup must tell the old request that its result is no longer wanted.
+3. **Cancelling.** With `fetch`, pass an `AbortController`'s `signal` and call `abort()` in the cleanup.
+
+The lab uses a fake API so it works anywhere; it waits a random time, like a real network, and fails if you search for `error`.
+
+<Dom title="Loading, errors and stale responses" mode="react" height="300">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+// A pretend server: slow, random delay, and it can fail.
+const COUNTRIES = ["Argentina", "Australia", "Bangladesh", "Belgium", "Brazil", "Canada", "Chile", "Denmark",
+  "Egypt", "Finland", "France", "Germany", "Ghana", "India", "Japan", "Kenya", "Mexico", "Nepal", "Norway", "Peru"];
+function searchCountries(query, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (query === "error") reject(new Error("The server is having a bad day"));
+      else resolve(COUNTRIES.filter((c) => c.toLowerCase().includes(query.toLowerCase())));
+    }, 200 + Math.random() * 800);
+    signal.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); });
+  });
+}
+
+function CountrySearch() {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [status, setStatus] = useState("idle");      // idle | loading | done | error
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus("loading");
+    searchCountries(query, controller.signal)
+      .then((list) => { setResults(list); setStatus("done"); })
+      .catch((err) => {
+        if (err.name === "AbortError") return;      // we cancelled it: not an error
+        setError(err); setStatus("error");
+      });
+    return () => controller.abort();                 // a newer query cancels this one
+  }, [query]);
+
+  return (
+    <>
+      <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Type a country, or error" />
+      {status === "loading" && <p>Loading…</p>}
+      {status === "error" && <p style={{ color: "crimson" }}>Error: {error.message}</p>}
+      {status === "done" && <p>{results.length} found: {results.join(", ") || "none"}</p>}
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<CountrySearch />);
+```
+
+</Dom>
+
+Type quickly: each keystroke starts a request and cancels the one before, so the list always matches what's in the box. Delete the `return () => controller.abort()` line and type `b`, `br` fast: now and then the slow answer for `b` lands last and the page shows the wrong countries. That's the race the cleanup prevents. When an API doesn't support cancelling, use a flag instead:
+
+```js
+useEffect(() => {
+  let ignore = false;
+  getUser(id).then((user) => { if (!ignore) setUser(user); });
+  return () => { ignore = true; };
+}, [id]);
+```
+
+<Callout kind="tip" title="In real projects">
+Fetching in effects works, but every app ends up rewriting caching, retries, refetching on focus and deduplication. Libraries such as **TanStack Query** and **SWR** do all that for you (`const { data, isPending, error } = useQuery(...)`), and full-stack frameworks (station R5) load data on the server before the page is sent. Learn the effect version first so you know what those tools are saving you.
+</Callout>
+
+## You might not need an effect
+
+Effects are for syncing with things *outside* React. Two common misuses:
+
+- **Computing a value from props or state.** Don't store it and update it in an effect; compute it while rendering: `const total = items.reduce(...)`. An effect would render once with the wrong value and then again.
+- **Reacting to a user action.** If something should happen because the user clicked "Buy", put it in the click handler, not in an effect that watches some `bought` state.
+
+## Custom hooks
+
+When two components need the same effect logic, move it into a function whose name starts with `use`. That's a **custom hook**: it can call other hooks, and each component that uses it gets its own state.
+
+```js
+function useLocalStorage(key, initial) {
+  const [value, setValue] = useState(() => {
+    const saved = localStorage.getItem(key);
+    return saved !== null ? JSON.parse(saved) : initial;
+  });
+  useEffect(() => { localStorage.setItem(key, JSON.stringify(value)); }, [key, value]);
+  return [value, setValue];
+}
+
+// Used exactly like useState, but it survives a reload:
+const [theme, setTheme] = useLocalStorage("theme", "light");
+```
+
+## useRef, useMemo and useCallback
+
+- **`useRef(initial)`** gives you a box, `ref.current`, that keeps its value between renders **without** causing a re-render when it changes. Use it for DOM elements (`<input ref={inputRef} />`, then `inputRef.current.focus()`) and for values such as a timer id.
+- **`useMemo(() => compute(), [deps])`** remembers a result until a dependency changes. Use it when a calculation is genuinely slow, such as sorting thousands of rows.
+- **`useCallback(fn, [deps])`** is `useMemo` for functions: it keeps the same function object between renders, which matters when you pass it to a child wrapped in `memo()` or list it in an effect's dependencies.
+
+Don't sprinkle the last two everywhere. They have a cost of their own, and the **React Compiler** (stable since late 2025) can add the memoising for you when it's enabled in a project.
+
+<Dom title="Build: a searchable list that loads, caches and focuses" mode="react" height="330">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect, useRef, useMemo } from "react";
+import { createRoot } from "react-dom/client";
+
+const BOOKS = [
+  { id: 1, title: "Eloquent JavaScript", year: 2024 }, { id: 2, title: "You Don't Know JS Yet", year: 2020 },
+  { id: 3, title: "JavaScript: The Definitive Guide", year: 2020 }, { id: 4, title: "Learning React", year: 2020 },
+  { id: 5, title: "Node.js Design Patterns", year: 2020 }, { id: 6, title: "Effective TypeScript", year: 2024 },
+  { id: 7, title: "Refactoring", year: 2018 }, { id: 8, title: "The Pragmatic Programmer", year: 2019 },
+];
+let calls = 0;
+const api = (q) => new Promise((resolve) => setTimeout(() => {
+  calls++;
+  resolve(BOOKS.filter((b) => b.title.toLowerCase().includes(q.toLowerCase())));
+}, 400));
+
+// Custom hook 1: wait until the value stops changing.
+function useDebounce(value, ms) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return debounced;
+}
+
+// Custom hook 2: load with a cache shared by every component.
+const cache = new Map();
+function useSearch(query) {
+  const [state, setState] = useState({ data: cache.get(query), loading: !cache.has(query), fromCache: cache.has(query) });
+  useEffect(() => {
+    if (cache.has(query)) { setState({ data: cache.get(query), loading: false, fromCache: true }); return; }
+    let ignore = false;
+    setState((s) => ({ ...s, loading: true }));
+    api(query).then((data) => {
+      cache.set(query, data);
+      if (!ignore) setState({ data, loading: false, fromCache: false });
+    });
+    return () => { ignore = true; };
+  }, [query]);
+  return state;
+}
+
+function BookSearch() {
+  const [text, setText] = useState("");
+  const [newestFirst, setNewestFirst] = useState(false);
+  const query = useDebounce(text.trim(), 300);
+  const { data = [], loading, fromCache } = useSearch(query);
+  const inputRef = useRef(null);
+  useEffect(() => { inputRef.current.focus(); }, []);          // focus once, on mount
+
+  const sorted = useMemo(
+    () => [...data].sort((a, b) => (newestFirst ? b.year - a.year : a.title.localeCompare(b.title))),
+    [data, newestFirst]);
+
+  return (
+    <>
+      <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search books" />{" "}
+      <label><input type="checkbox" checked={newestFirst} onChange={(e) => setNewestFirst(e.target.checked)} /> newest first</label>
+      <p><small>{loading ? "Loading…" : `${sorted.length} books${fromCache ? " (from cache)" : ""} · requests so far: ${calls}`}</small></p>
+      <ul>{sorted.map((b) => <li key={b.id}>{b.title} ({b.year})</li>)}</ul>
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<BookSearch />);
+```
+
+</Dom>
+
+Type `java`, then clear the box, then type `java` again: the second time it's instant and marked "from cache", and the request count doesn't move. Ticking "newest first" re-sorts with `useMemo` without asking the server again.
+
+## useReducer and context
+
+When state has several parts that change together, **`useReducer`** collects every change in one function, the same reducer idea as Redux and as the store you'll build in capstone Y6:
+
+```js
+function reducer(state, action) {
+  switch (action.type) {
+    case "added":   return [...state, { id: action.id, text: action.text, done: false }];
+    case "toggled": return state.map((t) => (t.id === action.id ? { ...t, done: !t.done } : t));
+    case "removed": return state.filter((t) => t.id !== action.id);
+    default: throw new Error("Unknown action " + action.type);
+  }
+}
+const [todos, dispatch] = useReducer(reducer, []);
+dispatch({ type: "added", id: 1, text: "Buy tea" });
+```
+
+Passing a value down through five components that don't use it ("prop drilling") gets tiresome. **Context** lets any component below a provider read a value directly:
+
+```js
+const ThemeContext = createContext("light");          // the default, used with no provider
+
+function App() {
+  const [theme, setTheme] = useState("light");
+  return (
+    <ThemeContext value={theme}>                      {/* React 19; older code writes ThemeContext.Provider */}
+      <Page />
+    </ThemeContext>
+  );
+}
+function DeepButton() {
+  const theme = useContext(ThemeContext);              // no props needed
+  return <button className={theme}>OK</button>;
+}
+```
+
+Use context for things many components need and that change rarely: the theme, the signed-in user, the language. For fast-changing app-wide state, people reach for a **state library**: **Zustand** (a small store with a hook), **Redux Toolkit** (reducers with tooling for big teams) or **Jotai** (atoms). Server data belongs in TanStack Query rather than any of them. Plenty of apps need none: `useState`, lifting state up and a context or two go a long way.
+
+## Challenges
+
+<DomCh mode="react" ask="Finish the custom hook `useDebounce(value, delay)`: it should return the value only once it has stopped changing for `delay` milliseconds, so typing `r`, `re`, `rea` quickly causes one search, not three. Use state, an effect, a timer and a cleanup.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+function useDebounce(value, delay) {
+  // TODO: only pass the value on after it has been still for `delay` ms
+  return value;
+}
+
+function Search() {
+  const [text, setText] = useState("");
+  const debounced = useDebounce(text, 200);
+  const [runs, setRuns] = useState(0);
+  useEffect(() => { if (debounced) setRuns((r) => r + 1); }, [debounced]);
+  return (
+    <div>
+      <input value={text} onChange={(e) => setText(e.target.value)} />
+      <p id="q">Searching for: {debounced}</p>
+      <p id="runs">{runs} searches</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<Search />);
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+function useDebounce(value, delay) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(id);
+  }, [value, delay]);
+  return debounced;
+}
+
+function Search() {
+  const [text, setText] = useState("");
+  const debounced = useDebounce(text, 200);
+  const [runs, setRuns] = useState(0);
+  useEffect(() => { if (debounced) setRuns((r) => r + 1); }, [debounced]);
+  return (
+    <div>
+      <input value={text} onChange={(e) => setText(e.target.value)} />
+      <p id="q">Searching for: {debounced}</p>
+      <p id="runs">{runs} searches</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<Search />);
+```
+
+```js
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const input = document.querySelector("input");
+const type = (v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); };
+for (const t of ["r", "re", "rea"]) { type(t); await wait(40); }
+const early = document.getElementById("q").textContent;
+await wait(400);
+return [early, document.getElementById("q").textContent, document.getElementById("runs").textContent];
+```
+
+</DomCh>
+
+<DomCh mode="react" ask="`UserCard` loads a user when a button is clicked, but it has three bugs. Make it show `Loading…` in `#status` while a request is out, the user's name when it arrives, and `Error: ` plus the message if it fails (user 3 doesn't exist). And fix the race: user 1 is slow, so clicking 1 then 2 quickly must end with Bob, not Ada. (`getUser` can't be cancelled, so use a flag in the cleanup.)">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+const USERS = { 1: "Ada", 2: "Bob" };
+const getUser = (id) => new Promise((resolve, reject) =>
+  setTimeout(() => (USERS[id] ? resolve({ id, name: USERS[id] }) : reject(new Error(`No user ${id}`))), id === 1 ? 250 : 60));
+
+function UserCard() {
+  const [id, setId] = useState(null);
+  const [user, setUser] = useState(null);
+  useEffect(() => {
+    if (id === null) return;
+    getUser(id).then((u) => setUser(u));
+  }, [id]);
+  return (
+    <div>
+      {[1, 2, 3].map((n) => <button key={n} onClick={() => setId(n)}>User {n}</button>)}
+      <p id="status">{user ? user.name : ""}</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<UserCard />);
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+const USERS = { 1: "Ada", 2: "Bob" };
+const getUser = (id) => new Promise((resolve, reject) =>
+  setTimeout(() => (USERS[id] ? resolve({ id, name: USERS[id] }) : reject(new Error(`No user ${id}`))), id === 1 ? 250 : 60));
+
+function UserCard() {
+  const [id, setId] = useState(null);
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (id === null) return;
+    let ignore = false;
+    setLoading(true); setError(null);
+    getUser(id)
+      .then((u) => { if (!ignore) { setUser(u); setLoading(false); } })
+      .catch((err) => { if (!ignore) { setError(err); setLoading(false); } });
+    return () => { ignore = true; };
+  }, [id]);
+  let text = "";
+  if (loading) text = "Loading…";
+  else if (error) text = `Error: ${error.message}`;
+  else if (user) text = user.name;
+  return (
+    <div>
+      {[1, 2, 3].map((n) => <button key={n} onClick={() => setId(n)}>User {n}</button>)}
+      <p id="status">{text}</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<UserCard />);
+```
+
+```js
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const btn = (n) => [...document.querySelectorAll("button")].find((b) => b.textContent === "User " + n);
+const status = () => document.getElementById("status").textContent;
+btn(1).click(); await wait(10); btn(2).click(); await wait(20);
+const during = status();
+await wait(400);
+const after = status();
+btn(3).click(); await wait(150);
+return [during, after, status()];
+```
+
+</DomCh>
+
+<DomCh mode="react" ask="Replace the prop drilling with context. Create a `ThemeContext`; `App` keeps the theme in state and provides `&#123; theme, toggle &#125;`. `ThemeButton` (deep inside `Toolbar`) reads it with `useContext` and shows `Switch to dark` or `Switch to light`; `Panel` gets `className` set to the theme and shows `Theme: light` or `Theme: dark`. `Toolbar` and `Page` should take no props.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, createContext, useContext } from "react";
+import { createRoot } from "react-dom/client";
+
+function ThemeButton({ theme, toggle }) {
+  return <button onClick={toggle}>Switch to {theme === "light" ? "dark" : "light"}</button>;
+}
+function Toolbar({ theme, toggle }) {
+  return <nav><ThemeButton theme={theme} toggle={toggle} /></nav>;
+}
+function Panel() {
+  return <section id="panel">Theme: ?</section>;
+}
+function Page({ theme, toggle }) {
+  return <><Toolbar theme={theme} toggle={toggle} /><Panel /></>;
+}
+function App() {
+  const [theme, setTheme] = useState("light");
+  const toggle = () => setTheme((t) => (t === "light" ? "dark" : "light"));
+  return <Page theme={theme} toggle={toggle} />;
+}
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+```js
+import { useState, createContext, useContext } from "react";
+import { createRoot } from "react-dom/client";
+
+const ThemeContext = createContext(null);
+
+function ThemeButton() {
+  const { theme, toggle } = useContext(ThemeContext);
+  return <button onClick={toggle}>Switch to {theme === "light" ? "dark" : "light"}</button>;
+}
+function Toolbar() {
+  return <nav><ThemeButton /></nav>;
+}
+function Panel() {
+  const { theme } = useContext(ThemeContext);
+  return <section id="panel" className={theme}>Theme: {theme}</section>;
+}
+function Page() {
+  return <><Toolbar /><Panel /></>;
+}
+function App() {
+  const [theme, setTheme] = useState("light");
+  const toggle = () => setTheme((t) => (t === "light" ? "dark" : "light"));
+  return (
+    <ThemeContext value={{ theme, toggle }}>
+      <Page />
+    </ThemeContext>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 40));
+const panel = () => document.getElementById("panel");
+const button = () => document.querySelector("button");
+const out = [panel().className, panel().textContent, button().textContent];
+button().click(); await tick();
+out.push(panel().className, panel().textContent, button().textContent);
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Where should a component start a timer that runs while it's on screen?", ["In the component body", "In a useEffect, with a cleanup that clears it", "In useMemo", "In the JSX"], 1, "Rendering must stay pure; effects are for the outside world."],
+  ["What does an empty dependency list `[]` mean?", ["Run after every render", "Run once, after the component first appears", "Never run", "Run before rendering"], 1, "The cleanup then runs when the component is removed."],
+  ["Why can an old, slow fetch show the wrong data?", ["fetch caches", "Its response can arrive after a newer one and overwrite it", "React reorders promises", "State is immutable"], 1, "Cancel or ignore the old request in the cleanup."],
+  ["What's special about changing `ref.current`?", ["It re-renders the component", "It keeps the value between renders without re-rendering", "It's shared by all components", "It's read-only"], 1, "That's why refs suit DOM nodes and timer ids."],
+  ["A value is computed from state on every render. Where should it live?", ["In an effect that sets more state", "In a plain variable computed while rendering", "In context", "In a ref"], 1, "Derived values don't need state or effects."],
+]} />
+
+## Exercises
+
+### 1. useFetch
+Write a `useFetch(url)` hook that returns `{ data, error, loading }`, cancels with an `AbortController`, and refetches when `url` changes. Use it against a free API such as `https://jsonplaceholder.typicode.com/posts` in a Vite project, with a page selector.
+
+### 2. Try TanStack Query
+Rebuild exercise 1 with TanStack Query's `useQuery`. Switch tabs away and back, and notice it refetches; go offline and notice the error state. Write down three things it did that your hook didn't.
+
+### 3. A theme and a user in context
+Add a `ThemeContext` and a `UserContext` to the product filter from station R2. Let the user's saved favourites (in `useLocalStorage`) show a star next to products anywhere in the tree.

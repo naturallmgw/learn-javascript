@@ -1,0 +1,432 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Full-stack frameworks"
+track: r
+module: r5
+meta: "about 70 minutes · client-side, server-side and static rendering · hydration · escaping output · file-based routing · static generation and revalidation · Next.js server components and server actions · Nuxt, SvelteKit and React Router · Astro and islands · choosing and deploying · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A React or Vue app on its own starts as an empty page that JavaScript fills in. Full-stack frameworks such as Next.js, Nuxt, SvelteKit and Astro build the HTML on the server instead, add routing, data loading and forms, and choose per page how and when the HTML is made. This station shows what they do by building the pieces yourself in Node, then shows the real thing in each framework. You'll build a static blog generator."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r5-render" wide caption="Four ways to get HTML to the browser. Full-stack frameworks let each page pick the one that suits it." />
+
+## Where the HTML is made
+
+The app you built with Vite in station R2 is a **single-page app (SPA)** rendered on the client: the server sends an almost empty `index.html` and a JavaScript bundle, and the browser builds the page. That's simple to host, but the user stares at a blank page until the JavaScript has downloaded and run, and search engines and link previews see nothing much.
+
+| Approach | HTML is built | Good for | Watch out for |
+| --- | --- | --- | --- |
+| **Client-side rendering (CSR)** | in the browser | apps behind a sign-in, dashboards | slow first paint, weak for SEO |
+| **Server-side rendering (SSR)** | on the server, on every request | pages that change per user or per minute | needs a running server; each request costs time |
+| **Static site generation (SSG)** | once, at build time | blogs, docs, marketing pages | data is as old as the last build |
+| **Incremental regeneration (ISR)** | at build time, then rebuilt in the background every N seconds | product pages, news | readers may see a slightly old version |
+| **Islands** | static HTML, with small interactive parts loaded alone | content sites with a few widgets | each island is separate |
+
+Most frameworks let you choose **per page**: the home page static, the dashboard rendered on the client, the search results on the server. This course's own pages are built statically by Astro.
+
+## Server-side rendering by hand
+
+SSR is less magic than it sounds: run your components on the server to produce a string of HTML and send it. The one thing you must never forget is **escaping**: any text that came from a user or a database has to have `<`, `&` and quotes replaced, or someone can put a `<script>` into your page (cross-site scripting, station N7). JSX and templates do it for you; a hand-written template string doesn't.
+
+<Node title="Server-side rendering with templates and a router">
+
+```js
+import express from "./lib/mini-express.js";
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// A tiny "component" system: functions that return HTML strings.
+const Layout = ({ title, children }) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title></head>
+<body><nav><a href="/">Home</a></nav><main>${children}</main></body></html>`;
+const PostCard = (p) => `<li><a href="/posts/${esc(p.slug)}">${esc(p.title)}</a> <small>${p.date}</small></li>`;
+
+const posts = [
+  { slug: "hello", title: "Hello, world", date: "2026-12-01", body: "My first post." },
+  { slug: "xss", title: "Why <script> tags need escaping", date: "2026-12-10", body: "Because users type <b>anything</b>." },
+];
+
+const app = express();
+app.get("/", (req, res) => {
+  res.send(Layout({ title: "My blog", children: `<h1>Posts</h1><ul>${posts.map(PostCard).join("")}</ul>` }));
+});
+app.get("/posts/:slug", (req, res) => {
+  const post = posts.find((p) => p.slug === req.params.slug);
+  if (!post) return res.status(404).send(Layout({ title: "Not found", children: "<h1>No such post</h1>" }));
+  res.send(Layout({ title: post.title, children: `<h1>${esc(post.title)}</h1><p>${esc(post.body)}</p>` }));
+});
+const server = app.listen(3000);
+
+// What a browser (or a search engine) receives: complete HTML, no JavaScript needed.
+for (const path of ["/", "/posts/xss", "/posts/nope"]) {
+  const res = await fetch("http://localhost:3000" + path);
+  console.log(`GET ${path} → ${res.status}\n${await res.text()}\n`);
+}
+server.close();
+```
+
+</Node>
+
+Look at the second response: the title appears as `&lt;script&gt;`, so the browser shows it as text. Frameworks do exactly this, with your React, Vue or Svelte components in place of the string functions, and they stream the HTML out in pieces so the top of the page arrives before slow data has finished loading.
+
+## Hydration
+
+Server HTML is just HTML: a button in it does nothing until JavaScript attaches the event listeners and takes over the page. That step is called **hydration**. The framework sends the data it rendered with (usually in a `<script type="application/json">` tag), runs the same components in the browser, and connects them to the HTML that's already there instead of building it again.
+
+<Dom title="Hydrating server-rendered HTML" height="240">
+
+```html
+<!-- This part arrived from the server, already filled in. -->
+<article id="post" data-hydrated="no">
+  <h2>Hello, world</h2>
+  <p>Posted on 1 December.</p>
+  <button class="like">♥ <span>12</span></button>
+  <p class="status"><small>Not hydrated yet: the button can't do anything.</small></p>
+</article>
+<script type="application/json" id="data">{ "slug": "hello", "likes": 12 }</script>
+```
+
+```js
+// This is the "client bundle". It arrives after the HTML; we wait a second to make that visible.
+setTimeout(() => {
+  const data = JSON.parse(document.getElementById("data").textContent);
+  const post = document.getElementById("post");
+  let likes = data.likes;                         // state, picked up from the server's data
+  post.querySelector(".like").addEventListener("click", () => {
+    likes++;
+    post.querySelector(".like span").textContent = likes;
+  });
+  post.dataset.hydrated = "yes";
+  post.querySelector(".status").innerHTML = "<small>Hydrated: now the button works.</small>";
+  console.log("hydrated with", data);
+}, 1000);
+```
+
+</Dom>
+
+Try clicking the heart in the first second. Hydration has two costs: the browser still downloads and runs the whole component code, and if the server HTML and the client's first render differ (say, a date formatted in a different time zone), React reports a **hydration mismatch**. The two newer ideas below reduce the first cost.
+
+## File-based routing and static generation
+
+Full-stack frameworks map **files to URLs**. In Next.js `app/blog/[slug]/page.jsx` serves `/blog/anything`; in SvelteKit it's `src/routes/blog/[slug]/+page.svelte`; in Nuxt and Astro, `pages/blog/[slug].vue` or `.astro`. The square brackets mark a **dynamic segment** whose value arrives as a parameter.
+
+For a static site, the build step asks each dynamic page which values exist (Next's `generateStaticParams`, Astro's `getStaticPaths`), renders every page once and writes plain HTML files that any web server or CDN can serve. The build below does the same in about forty lines.
+
+<Node title="Build: a static blog generator with file-based routes">
+
+```js
+import { mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import path from "node:path";
+
+// 1. Some content, as Markdown files with a little front matter.
+await rm("content", { recursive: true, force: true });
+await mkdir("content/posts", { recursive: true });
+await writeFile("content/posts/hello.md", "---\ntitle: Hello, world\ndate: 2026-12-01\n---\n# Hello\nMy **first** post.\n\nIt has two paragraphs.");
+await writeFile("content/posts/closures.md", "---\ntitle: Closures explained\ndate: 2026-12-12\n---\n# Closures\nA function remembers where it was **born**.");
+
+// 2. A very small Markdown converter: headings, bold and paragraphs.
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+const markdown = (md) => md.trim().split(/\n\s*\n/).flatMap((block) => {
+  const out = [], para = [];
+  const flush = () => { if (para.length) out.push(`<p>${para.join(" ")}</p>`); para.length = 0; };
+  for (const line of esc(block).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").split("\n")) {
+    const h = line.match(/^(#{1,3}) (.*)$/);
+    if (h) { flush(); out.push(`<h${h[1].length}>${h[2]}</h${h[1].length}>`); }
+    else para.push(line);
+  }
+  flush();
+  return out;
+}).join("\n");
+function parse(file, text) {
+  const [, front, body] = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  const meta = Object.fromEntries(front.split("\n").map((l) => l.split(/:\s*/)));
+  return { slug: path.basename(file, ".md"), ...meta, html: markdown(body) };
+}
+
+// 3. "Pages": each route is a function from data to HTML.
+const layout = (title, main) => `<!doctype html><title>${esc(title)}</title><main>${main}</main>`;
+const routes = {
+  "/": (posts) => layout("Blog", `<h1>Blog</h1><ul>${posts.map((p) => `<li><a href="/posts/${p.slug}/">${esc(p.title)}</a></li>`).join("")}</ul>`),
+  "/posts/[slug]": (post) => layout(post.title, `<p><small>${post.date}</small></p>${post.html}`),
+};
+
+// 4. The build: load every post, render each route, write the files.
+const files = (await readdir("content/posts")).filter((f) => f.endsWith(".md"));
+const posts = await Promise.all(files.map(async (f) => parse(f, await readFile(path.join("content/posts", f), "utf8"))));
+posts.sort((a, b) => b.date.localeCompare(a.date));          // newest first
+
+await rm("dist", { recursive: true, force: true });
+const out = async (url, html) => {
+  const file = path.join("dist", url, "index.html");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, html);
+  console.log(`wrote ${file} (${html.length} bytes)`);
+};
+await out("/", routes["/"](posts));
+for (const post of posts) await out(`/posts/${post.slug}/`, routes["/posts/[slug]"](post));   // like getStaticPaths
+
+console.log("\n" + await readFile("dist/posts/hello/index.html", "utf8"));
+```
+
+</Node>
+
+That's the whole idea behind static site generators: content in, HTML files out. Real ones add a dev server that rebuilds on save, asset bundling, image optimisation and a proper Markdown parser.
+
+## The real frameworks
+
+### Next.js (React)
+
+Next.js, from Vercel, is the most used React framework. Its **App Router** runs components on the server by default; these **React Server Components** can be `async` and read a database directly, and their code never reaches the browser. A file that starts with `"use client"` marks a component that also runs in the browser, for state and events. **Server actions** (`"use server"`) are functions the browser can call from a form, with no API route to write.
+
+```jsx
+// app/posts/[slug]/page.jsx: a server component
+import { db } from "@/lib/db";
+import LikeButton from "./LikeButton";
+
+export async function generateStaticParams() {            // build these pages ahead of time
+  return (await db.post.findMany()).map((p) => ({ slug: p.slug }));
+}
+
+export default async function PostPage({ params }) {
+  const { slug } = await params;
+  const post = await db.post.findUnique({ where: { slug } });   // runs on the server only
+  return (
+    <article>
+      <h1>{post.title}</h1>
+      <div>{post.body}</div>
+      <LikeButton slug={slug} initial={post.likes} />      {/* an island of client code */}
+    </article>
+  );
+}
+```
+
+```jsx
+// app/posts/[slug]/LikeButton.jsx
+"use client";
+import { useState } from "react";
+import { like } from "./actions";
+
+export default function LikeButton({ slug, initial }) {
+  const [likes, setLikes] = useState(initial);
+  return <button onClick={async () => setLikes(await like(slug))}>♥ {likes}</button>;
+}
+```
+
+```js
+// app/posts/[slug]/actions.js
+"use server";
+import { db } from "@/lib/db";
+export async function like(slug) {                        // called from the browser, runs on the server
+  const post = await db.post.update({ where: { slug }, data: { likes: { increment: 1 } } });
+  return post.likes;
+}
+```
+
+### React Router, Nuxt and SvelteKit
+
+The others share the same shape: a route file, a function that loads data on the server, and a component that receives it.
+
+```jsx
+// React Router v7 (formerly Remix), app/routes/posts.$slug.jsx
+export async function loader({ params }) { return { post: await getPost(params.slug) }; }
+export default function Post({ loaderData }) { return <h1>{loaderData.post.title}</h1>; }
+```
+
+```html
+<!-- Nuxt (Vue), pages/posts/[slug].vue -->
+<script setup>
+const route = useRoute();
+const { data: post } = await useFetch(`/api/posts/${route.params.slug}`);
+</script>
+<template><h1>{{ post.title }}</h1></template>
+```
+
+```js
+// SvelteKit, src/routes/posts/[slug]/+page.server.js (+page.svelte gets `data` as a prop)
+export async function load({ params }) {
+  return { post: await getPost(params.slug) };
+}
+```
+
+### Astro and islands
+
+**Astro**, which builds this course, sends **zero JavaScript by default**: every component is rendered to HTML at build time or on the server. You opt in per component with a `client:` directive, and only that component, an **island**, is hydrated. It can use React, Vue, Svelte and Solid components on the same page.
+
+```astro
+---
+// src/pages/posts/[slug].astro: this part runs at build time
+import Layout from "../../layouts/Layout.astro";
+import LikeButton from "../../components/LikeButton.jsx";   // a React component
+export async function getStaticPaths() {
+  const posts = await getPosts();
+  return posts.map((post) => ({ params: { slug: post.slug }, props: { post } }));
+}
+const { post } = Astro.props;
+---
+<Layout title={post.title}>
+  <h1>{post.title}</h1>
+  <Fragment set:html={post.html} />
+  <LikeButton client:visible slug={post.slug} />   <!-- hydrated only when scrolled into view -->
+</Layout>
+```
+
+<Callout kind="tip" title="Which one?">
+Use the framework that matches the library you know: **Next.js** or **React Router** for React, **Nuxt** for Vue, **SvelteKit** for Svelte. For a content site (blog, docs, marketing), **Astro** is hard to beat. All of them can build fully static sites, and all can run on a Node server or on serverless and edge platforms such as Vercel, Netlify and Cloudflare.
+</Callout>
+
+## Deploying a full-stack app
+
+- **Static output** (SSG, Astro by default, `next build` with `output: "export"`): upload the `dist` or `out` folder to any static host: GitHub Pages, Netlify, Cloudflare Pages.
+- **With a server** (SSR, server actions): run `node` on a server or in a container (station N10), or push to a platform that runs each route as a **serverless function**. Each framework has **adapters** for this, for example `@sveltejs/adapter-node` and `@astrojs/vercel`.
+- **On the edge**: small functions run in data centres near each user, in a reduced runtime with `fetch` and Web APIs but not all of Node.
+
+## Challenges
+
+<NodeCh ask="Make `renderComment` safe. Write `escapeHtml(s)` that replaces `&`, `<`, `>`, `&quot;` and `'` with their entities (`&` first!), and use it for the author and the text so `renderComment` returns `&lt;li&gt;&lt;b&gt;AUTHOR&lt;/b&gt;: TEXT&lt;/li&gt;` with both escaped.">
+
+```js
+function escapeHtml(s) {
+  return s;
+}
+function renderComment({ author, text }) {
+  return `<li><b>${author}</b>: ${text}</li>`;
+}
+```
+
+```js
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+function renderComment({ author, text }) {
+  return `<li><b>${escapeHtml(author)}</b>: ${escapeHtml(text)}</li>`;
+}
+```
+
+```js
+return [
+  renderComment({ author: "Ada", text: "Nice post!" }),
+  renderComment({ author: "<img src=x onerror=alert(1)>", text: `Tom & "Jerry" say 'hi' <3` }),
+  escapeHtml("&lt;"),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write the router of a file-based framework. `toRoute(file)` turns a page file into a route pattern: strip `pages` and the `.js` ending, an `index` file stands for its folder, and `[name]` becomes `:name`. `match(files, url)` returns `&#123; file, params &#125;` for the first file whose pattern matches every segment of the URL (static files are listed before dynamic ones), or `null`.">
+
+```js
+function toRoute(file) {
+  return file;
+}
+function match(files, url) {
+  return null;
+}
+```
+
+```js
+function toRoute(file) {
+  let route = file.replace(/^pages/, "").replace(/\.js$/, "").replace(/\/index$/, "");
+  route = route.replace(/\[(\w+)\]/g, ":$1");
+  return route || "/";
+}
+function match(files, url) {
+  const want = url.split("/").filter(Boolean);
+  for (const file of files) {
+    const parts = toRoute(file).split("/").filter(Boolean);
+    if (parts.length !== want.length) continue;
+    const params = {};
+    const ok = parts.every((p, i) => {
+      if (p.startsWith(":")) { params[p.slice(1)] = decodeURIComponent(want[i]); return true; }
+      return p === want[i];
+    });
+    if (ok) return { file, params };
+  }
+  return null;
+}
+```
+
+```js
+const files = ["pages/index.js", "pages/about.js", "pages/blog/index.js", "pages/blog/new.js", "pages/blog/[slug].js", "pages/users/[id]/posts/[postId].js"];
+return [
+  files.map(toRoute),
+  match(files, "/"),
+  match(files, "/blog"),
+  match(files, "/blog/new"),
+  match(files, "/blog/hello-world"),
+  match(files, "/users/7/posts/42"),
+  match(files, "/nope/here"),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Add incremental regeneration. `getPage(slug)` should render a page the first time, then serve the cached HTML until it's more than `REVALIDATE` seconds old, and only then render it again. Use the fake clock `now()` (in seconds), not `Date.now()`. `renders` counts how often `render` ran." parts="setup start sol check">
+
+```js
+let clock = 0;
+const now = () => clock;
+let renders = 0;
+const render = (slug) => { renders++; return `<h1>${slug}</h1><p>built at ${now()}s</p>`; };
+const REVALIDATE = 60;
+```
+
+```js
+function getPage(slug) {
+  return render(slug);
+}
+```
+
+```js
+const cache = new Map();          // slug → { html, builtAt }
+function getPage(slug) {
+  const hit = cache.get(slug);
+  if (hit && now() - hit.builtAt <= REVALIDATE) return hit.html;
+  const html = render(slug);
+  cache.set(slug, { html, builtAt: now() });
+  return html;
+}
+```
+
+```js
+const seen = [];
+for (const [t, slug] of [[0, "home"], [10, "home"], [59, "home"], [61, "home"], [61, "about"], [100, "home"], [130, "home"]]) {
+  clock = t;
+  seen.push(`${t}s ${slug}: ${getPage(slug).match(/built at (\d+)/)[1]}`);
+}
+return [seen, renders];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A blog's pages change only when you publish. Which rendering fits best?", ["Client-side", "Static generation at build time", "Server-side on every request", "Hydration only"], 1, "Build once, serve from a CDN."],
+  ["What is hydration?", ["Compressing HTML", "Attaching JavaScript and event listeners to HTML that came from the server", "Caching pages", "Server actions"], 1, "Until it happens, buttons in server HTML do nothing."],
+  ["In file-based routing, what does `[slug]` in a file name mean?", ["An optional file", "A dynamic segment whose value becomes a parameter", "A private file", "An array"], 1, "/blog/[slug] matches /blog/anything."],
+  ["What's special about a React Server Component?", ["It runs only in the browser", "It runs on the server, can be async, and its code isn't sent to the browser", "It can use useState", "It must be a class"], 1, "Mark interactive parts with \"use client\"."],
+  ["What does Astro's `client:visible` do?", ["Hides a component", "Hydrates that component only when it scrolls into view", "Renders it on the client only", "Makes it static"], 1, "That component is an island."],
+]} />
+
+## Exercises
+
+### 1. Your blog generator, finished
+Extend the static generator: a real Markdown parser (`marked` from npm), tags with a page per tag, an RSS feed at `/rss.xml`, and a `--watch` flag that rebuilds when a file in `content` changes (station N9).
+
+### 2. One page, three ways
+Make a Next.js app with three pages that show the current time: one static (built once), one rendered on every request, and one with `export const revalidate = 10`. Deploy it to Vercel and reload each page a few times to see the difference.
+
+### 3. An Astro site with an island
+Start an Astro project with `npm create astro@latest`, add the React integration (`npx astro add react`), and put station R2's product filter on a page as an island with `client:load`. Check the network tab: how much JavaScript does the page load with and without the island?

@@ -1,0 +1,505 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Vue and Svelte"
+track: r
+module: r4
+meta: "about 65 minutes · Vue templates and directives · ref, reactive and computed · watch and lifecycle hooks · Vue components, props and events · single-file components · Svelte 5 runes · how Svelte compiles · React, Vue and Svelte side by side · choosing one · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "React isn't the only way to build interfaces. Vue and Svelte take the same ideas (state, templates, components, events) and make different trade-offs: Vue gives you HTML templates and automatic reactivity, Svelte compiles your components away. This station writes the same small apps in Vue, live in the page, and in Svelte, so you can see what changes and what doesn't."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r4-three" wide caption="The same counter in React, Vue and Svelte. The syntax differs, but each has state, a template that shows it, and an event that changes it." />
+
+## Vue in one page
+
+**Vue** (say "view") was started in 2014 by Evan You. You write the markup as an HTML **template** with a few extra attributes, keep state in **reactive** variables, and Vue updates the page whenever they change. You don't call a setter: changing the value is enough.
+
+The pieces you'll use all the time:
+
+| In the template | Means |
+| --- | --- |
+| `{{ count }}` | show a value (text is escaped, as in React) |
+| `:href="url"` | bind an attribute to an expression (short for `v-bind:href`) |
+| `@click="count++"` | listen to an event (short for `v-on:click`) |
+| `v-model="name"` | two-way binding for an input: shows the value and updates it as you type |
+| `v-if="cond"` / `v-else` | show an element only when the condition is true |
+| `v-for="item in items" :key="item.id"` | repeat an element for each item |
+| `:class="{ done: task.done }"` | add a class when a condition is true |
+
+In the script, `ref(0)` makes a reactive value (read and write it as `count.value` in JavaScript; templates unwrap `.value` for you), `computed(() => …)` makes a value derived from others, and `watch` runs code when something changes.
+
+<Callout kind="note" title="Vue in these labs">
+The labs load Vue 3.5 from the esm.sh CDN. The HTML tab holds the template and the JavaScript tab calls `createApp(...).mount(...)`, which is how Vue works without a build step. In a real project you'd use single-file components, shown further down.
+</Callout>
+
+<Dom title="Vue: reactivity, directives and computed values" mode="vue" height="290">
+
+```html
+<div id="app">
+  <p>
+    <button @click="count--" :disabled="count === 0">−</button>
+    <b> {{ count }} </b>
+    <button @click="count++">+</button>
+    <span v-if="count >= 5"> That's a lot!</span>
+  </p>
+  <p><input v-model="name" placeholder="Your name"> Hello, {{ name || "stranger" }}! ({{ name.length }} letters)</p>
+  <ul>
+    <li v-for="fruit in sorted" :key="fruit">{{ fruit }}</li>
+  </ul>
+  <label><input type="checkbox" v-model="reverse"> reverse order</label>
+</div>
+```
+
+```js
+import { createApp, ref, computed, watch } from "vue";
+
+createApp({
+  setup() {
+    const count = ref(0);
+    const name = ref("");
+    const reverse = ref(false);
+    const fruits = ["mango", "apple", "lychee", "banana"];
+    const sorted = computed(() => {
+      const list = [...fruits].sort();
+      return reverse.value ? list.reverse() : list;
+    });
+    watch(count, (now, before) => console.log(`count went from ${before} to ${now}`));
+    return { count, name, reverse, sorted };      // what the template can use
+  },
+}).mount("#app");
+```
+
+</Dom>
+
+Compare it with the React version of the same thing: there's no `setCount`, `count++` in the template just works, and `v-model` replaces the `value` plus `onChange` pair. `sorted` is a `computed`, so Vue recalculates it only when `reverse` changes, the job `useMemo` does in React, but automatic.
+
+## Vue components
+
+A component is an object with a template, the **props** it accepts and the **events** it can send up with `emit`. The data-down, events-up shape is the same as React's.
+
+<Dom title="Build: a Vue to-do list with components" mode="vue" height="330">
+
+```html
+<div id="app"></div>
+```
+
+```js
+import { createApp, ref, computed, watch } from "vue";
+
+const TodoItem = {
+  props: { task: Object },
+  emits: ["toggle", "remove"],
+  template: `
+    <li :class="{ done: task.done }">
+      <label><input type="checkbox" :checked="task.done" @change="$emit('toggle', task.id)"> {{ task.text }}</label>
+      <button @click="$emit('remove', task.id)" aria-label="Remove">✕</button>
+    </li>`,
+};
+
+const App = {
+  components: { TodoItem },
+  setup() {
+    const tasks = ref([{ id: 1, text: "Learn Vue", done: false }, { id: 2, text: "Drink tea", done: true }]);
+    const text = ref("");
+    const filter = ref("all");
+    let nextId = 3;
+    const shown = computed(() => tasks.value.filter((t) =>
+      filter.value === "all" ? true : filter.value === "done" ? t.done : !t.done));
+    const left = computed(() => tasks.value.filter((t) => !t.done).length);
+    function add() {
+      if (!text.value.trim()) return;
+      tasks.value.push({ id: nextId++, text: text.value.trim(), done: false });   // mutating is fine in Vue
+      text.value = "";
+    }
+    const toggle = (id) => { const t = tasks.value.find((t) => t.id === id); t.done = !t.done; };
+    const remove = (id) => { tasks.value = tasks.value.filter((t) => t.id !== id); };
+    watch(tasks, (now) => console.log("saved", now.length, "tasks"), { deep: true });
+    return { tasks, text, filter, shown, left, add, toggle, remove };
+  },
+  template: `
+    <form @submit.prevent="add">
+      <input v-model="text" placeholder="What needs doing?"> <button>Add</button>
+    </form>
+    <p>
+      <button v-for="f in ['all', 'active', 'done']" :key="f" :aria-pressed="filter === f" @click="filter = f">{{ f }}</button>
+      · {{ left }} left
+    </p>
+    <ul>
+      <TodoItem v-for="t in shown" :key="t.id" :task="t" @toggle="toggle" @remove="remove" />
+    </ul>
+    <p v-if="shown.length === 0"><em>Nothing here.</em></p>`,
+};
+
+const style = document.createElement("style");
+style.textContent = ".done { text-decoration: line-through; color: gray } li { list-style: none }";
+document.head.append(style);
+createApp(App).mount("#app");
+```
+
+</Dom>
+
+Two differences from React stand out. Vue tracks changes *inside* objects, so `tasks.value.push(...)` and `t.done = !t.done` just work; React needs a new array every time. And modifiers such as `@submit.prevent` call `preventDefault()` for you.
+
+### Single-file components
+
+In a real project (`npm create vue@latest`) each component lives in a `.vue` file with its script, template and scoped CSS together. `<script setup>` is the short form of the Composition API: everything you declare is available in the template.
+
+```html
+<!-- Counter.vue -->
+<script setup>
+import { ref } from "vue";
+const props = defineProps({ start: { type: Number, default: 0 } });
+const emit = defineEmits(["changed"]);
+const count = ref(props.start);
+function add() { count.value++; emit("changed", count.value); }
+</script>
+
+<template>
+  <button @click="add">Clicked {{ count }} times</button>
+</template>
+
+<style scoped>
+button { font-weight: bold; }   /* applies to this component only */
+</style>
+```
+
+Vue's full-stack framework is **Nuxt** (station R5), its official state library is **Pinia**, and its router is **Vue Router**.
+
+## Watchers, lifecycle and loading data
+
+`watch(source, callback)` runs when a value changes, with the new and old value; `watchEffect(fn)` runs `fn` and re-runs it when anything it read changes. `onMounted` and `onUnmounted` run when the component appears and goes away. Together they do the job of React's `useEffect`, and `onWatcherCleanup` (or the third argument of the callback) plays the part of the cleanup.
+
+<Dom title="Vue: watch, lifecycle hooks and a fake API" mode="vue" height="250">
+
+```html
+<div id="app">
+  <p>
+    <button v-for="n in [1, 2, 3, 4]" :key="n" @click="id = n" :aria-pressed="id === n">Planet {{ n }}</button>
+  </p>
+  <p v-if="loading">Loading…</p>
+  <p v-else-if="error" style="color: crimson">Error: {{ error }}</p>
+  <p v-else-if="planet"><b>{{ planet.name }}</b>: {{ planet.moons }} moons</p>
+  <p><small>On screen for {{ seconds }} s</small></p>
+</div>
+```
+
+```js
+import { createApp, ref, watch, onMounted, onUnmounted } from "vue";
+
+const PLANETS = { 1: { name: "Mercury", moons: 0 }, 2: { name: "Earth", moons: 1 }, 3: { name: "Mars", moons: 2 } };
+const getPlanet = (id) => new Promise((resolve, reject) => setTimeout(() =>
+  PLANETS[id] ? resolve(PLANETS[id]) : reject(new Error(`No planet ${id}`)), 300 + Math.random() * 500));
+
+createApp({
+  setup() {
+    const id = ref(1), planet = ref(null), loading = ref(false), error = ref(null), seconds = ref(0);
+    watch(id, async (newId, oldId, onCleanup) => {
+      let ignore = false;
+      onCleanup(() => { ignore = true; });          // a newer id makes this result stale
+      loading.value = true; error.value = null;
+      try {
+        const p = await getPlanet(newId);
+        if (!ignore) planet.value = p;
+      } catch (err) {
+        if (!ignore) error.value = err.message;
+      } finally {
+        if (!ignore) loading.value = false;
+      }
+    }, { immediate: true });                          // also run once at the start
+
+    let timer;
+    onMounted(() => { timer = setInterval(() => seconds.value++, 1000); });
+    onUnmounted(() => clearInterval(timer));
+    return { id, planet, loading, error, seconds };
+  },
+}).mount("#app");
+```
+
+</Dom>
+
+## Svelte
+
+**Svelte**, created by Rich Harris in 2016, takes a different route: it's a **compiler**. A `.svelte` file is turned at build time into plain JavaScript that updates exactly the parts of the page that depend on each piece of state. There's no virtual DOM and very little library code shipped to the browser.
+
+Svelte 5 (2024) marks reactive values with **runes**, special functions that start with `$`:
+
+| Rune | Does |
+| --- | --- |
+| `let count = $state(0)` | reactive state; assign to it (`count++`) to update the page |
+| `let double = $derived(count * 2)` | a value computed from others (like `computed`) |
+| `$effect(() => { … })` | runs after the page updates, re-runs when what it read changes; may return a cleanup |
+| `let { name, max = 5 } = $props()` | the component's props |
+
+Here's the counter and to-do list from this station in Svelte. Notice how little there is:
+
+```html
+<!-- Counter.svelte -->
+<script>
+  let count = $state(0);
+  let big = $derived(count >= 5);
+</script>
+
+<button onclick={() => count--} disabled={count === 0}>−</button>
+<b>{count}</b>
+<button onclick={() => count++}>+</button>
+{#if big}<span>That's a lot!</span>{/if}
+```
+
+```html
+<!-- Todos.svelte -->
+<script>
+  let tasks = $state([{ id: 1, text: "Learn Svelte", done: false }]);
+  let text = $state("");
+  let left = $derived(tasks.filter((t) => !t.done).length);
+  let nextId = 2;
+
+  function add(event) {
+    event.preventDefault();
+    if (!text.trim()) return;
+    tasks.push({ id: nextId++, text: text.trim(), done: false });   // deep reactivity, like Vue
+    text = "";
+  }
+</script>
+
+<form onsubmit={add}>
+  <input bind:value={text} placeholder="What needs doing?" />
+  <button>Add</button>
+</form>
+<p>{left} left</p>
+<ul>
+  {#each tasks as task (task.id)}
+    <li class:done={task.done}>
+      <label><input type="checkbox" bind:checked={task.done} /> {task.text}</label>
+    </li>
+  {/each}
+</ul>
+
+<style>
+  .done { text-decoration: line-through; }   /* scoped to this component */
+</style>
+```
+
+`bind:value` is Svelte's `v-model`, `{#if}` and `{#each}` are its `v-if` and `v-for`, and `class:done={…}` toggles a class. You can run both files as they are in the Svelte playground at svelte.dev/playground. Svelte's full-stack framework is **SvelteKit** (station R5); start a project with `npx sv create my-app`.
+
+<Callout kind="tip" title="Signals everywhere">
+Vue's `ref`, Svelte's `$state`, and **Solid**'s and **Angular**'s signals are the same idea you built in station R1: a value that knows who reads it and tells them when it changes. React is the odd one out, re-running the whole component and comparing the result. There's even a proposal to add signals to JavaScript itself (TC39, stage 1).
+</Callout>
+
+## Side by side
+
+| | React | Vue | Svelte |
+| --- | --- | --- | --- |
+| Markup | JSX in JavaScript | HTML templates | HTML-like templates |
+| State | `useState`; replace values | `ref` / `reactive`; mutate freely | `$state`; mutate freely |
+| Derived values | compute while rendering, `useMemo` | `computed` | `$derived` |
+| Side effects | `useEffect` | `watch`, `onMounted` | `$effect` |
+| Two-way input binding | `value` + `onChange` | `v-model` | `bind:value` |
+| How updates happen | re-render, compare (virtual DOM) | fine-grained tracking, virtual DOM | compiled, fine-grained |
+| Full-stack framework | Next.js, React Router | Nuxt | SvelteKit |
+| Mobile | React Native | (Capacitor, NativeScript) | (Capacitor) |
+
+## Choosing one
+
+All three are fast enough, well documented and used in production by large companies. Reasonable ways to choose:
+
+- **Jobs and libraries.** React has by far the most jobs, component libraries and answers online, and React Native for phones. If you're unsure, learn React.
+- **HTML-first, gentle start.** Vue is easy to add to an existing server-rendered page, and many people find its templates and automatic reactivity easier to start with. It's very popular in China and with Laravel developers.
+- **Small bundles and less code.** Svelte writes the least code for the same app and ships the least JavaScript, good for content sites and widgets.
+- **The team.** The framework your team already knows usually beats a slightly better one nobody knows.
+
+The ideas transfer: once you understand state, derived values, effects and components in one, the others take days, not months.
+
+## Challenges
+
+<DomCh mode="vue" ask="Finish the temperature converter. Bind the input to `celsius` with `v-model.number`, make `#f` show the Fahrenheit value from a `computed` (F = C × 9 / 5 + 32, rounded to one decimal place), and give `#f` the class `hot` when it's above 30 °C.">
+
+```html
+<div id="app"></div>
+```
+
+```js
+import { createApp, ref, computed } from "vue";
+
+createApp({
+  setup() {
+    const celsius = ref(20);
+    return { celsius };
+  },
+  template: `
+    <input type="number" placeholder="°C">
+    <p id="f">? °F</p>`,
+}).mount("#app");
+```
+
+```js
+import { createApp, ref, computed } from "vue";
+
+createApp({
+  setup() {
+    const celsius = ref(20);
+    const fahrenheit = computed(() => Math.round((celsius.value * 9 / 5 + 32) * 10) / 10);
+    return { celsius, fahrenheit };
+  },
+  template: `
+    <input type="number" v-model.number="celsius" placeholder="°C">
+    <p id="f" :class="{ hot: celsius > 30 }">{{ fahrenheit }} °F</p>`,
+}).mount("#app");
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 40));
+const input = document.querySelector("input");
+const f = () => document.getElementById("f");
+const type = (v) => { input.value = v; input.dispatchEvent(new Event("input", { bubbles: true })); };
+const out = [f().textContent.trim()];
+type("37"); await tick(); out.push(f().textContent.trim(), f().className);
+type("-40"); await tick(); out.push(f().textContent.trim(), f().className);
+return out;
+```
+
+</DomCh>
+
+<DomCh mode="vue" ask="Finish the shopping list template: show each item as an `&lt;li&gt;` with `v-for` (keyed by id) whose click toggles `got`, give bought items the class `got`, and make `#left` show how many items are still needed from a `computed`, like `2 to buy`.">
+
+```html
+<div id="app"></div>
+```
+
+```js
+import { createApp, ref, computed } from "vue";
+
+createApp({
+  setup() {
+    const items = ref([
+      { id: 1, name: "Rice", got: false },
+      { id: 2, name: "Lentils", got: true },
+      { id: 3, name: "Mangoes", got: false },
+    ]);
+    return { items };
+  },
+  template: `
+    <ul>
+      <li>?</li>
+    </ul>
+    <p id="left">? to buy</p>`,
+}).mount("#app");
+```
+
+```js
+import { createApp, ref, computed } from "vue";
+
+createApp({
+  setup() {
+    const items = ref([
+      { id: 1, name: "Rice", got: false },
+      { id: 2, name: "Lentils", got: true },
+      { id: 3, name: "Mangoes", got: false },
+    ]);
+    const left = computed(() => items.value.filter((i) => !i.got).length);
+    return { items, left };
+  },
+  template: `
+    <ul>
+      <li v-for="item in items" :key="item.id" :class="{ got: item.got }" @click="item.got = !item.got">{{ item.name }}</li>
+    </ul>
+    <p id="left">{{ left }} to buy</p>`,
+}).mount("#app");
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 40));
+const lis = () => [...document.querySelectorAll("li")];
+const read = () => [lis().map((li) => li.textContent.trim() + (li.classList.contains("got") ? "*" : "")).join(","), document.getElementById("left").textContent.trim()];
+const out = [read()];
+lis()[0].click(); await tick();
+out.push(read());
+return out;
+```
+
+</DomCh>
+
+<DomCh mode="vue" ask="Finish the `StarRating` component: it takes a `modelValue` prop (the current rating) and a `max` prop (default 5), shows `max` buttons, gives the first `modelValue` of them the class `on`, and when button n is clicked emits `update:modelValue` with n. That makes `v-model` work on it, so the app's `#chosen` paragraph should update.">
+
+```html
+<div id="app"></div>
+```
+
+```js
+import { createApp, ref } from "vue";
+
+const StarRating = {
+  props: {},
+  emits: [],
+  template: `<div class="stars"><button>★</button></div>`,
+};
+
+createApp({
+  components: { StarRating },
+  setup() {
+    const rating = ref(2);
+    return { rating };
+  },
+  template: `<StarRating v-model="rating" :max="5" /><p id="chosen">You chose {{ rating }}</p>`,
+}).mount("#app");
+```
+
+```js
+import { createApp, ref } from "vue";
+
+const StarRating = {
+  props: { modelValue: { type: Number, default: 0 }, max: { type: Number, default: 5 } },
+  emits: ["update:modelValue"],
+  template: `
+    <div class="stars">
+      <button v-for="n in max" :key="n" :class="{ on: n <= modelValue }" @click="$emit('update:modelValue', n)">★</button>
+    </div>`,
+};
+
+createApp({
+  components: { StarRating },
+  setup() {
+    const rating = ref(2);
+    return { rating };
+  },
+  template: `<StarRating v-model="rating" :max="5" /><p id="chosen">You chose {{ rating }}</p>`,
+}).mount("#app");
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 40));
+const stars = () => [...document.querySelectorAll(".stars button")];
+const read = () => [stars().length, stars().filter((b) => b.classList.contains("on")).length, document.getElementById("chosen").textContent];
+const out = [read()];
+stars()[3]?.click(); await tick();
+out.push(read());
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["In Vue, what does `v-model` on an input do?", ["Only shows the value", "Binds the value both ways: shows it and updates it as you type", "Validates the input", "Makes it read-only"], 1, "It replaces React's value plus onChange."],
+  ["How do you change a Vue `ref` in JavaScript?", ["setCount(…)", "Assign to its .value", "count = …", "this.$set"], 1, "Templates unwrap .value for you."],
+  ["What is Svelte, at heart?", ["A virtual DOM library", "A compiler that turns components into plain JavaScript", "A CSS framework", "A server"], 1, "That's why it ships so little code."],
+  ["Which Svelte 5 rune makes a value derived from other state?", ["$state", "$derived", "$effect", "$props"], 1, "Like Vue's computed."],
+  ["In Vue and Svelte you can push to a reactive array. Why can't you in React?", ["React arrays are frozen", "React compares by reference, so the same array looks unchanged", "push is deprecated", "React has no arrays"], 1, "Vue and Svelte track changes inside objects."],
+]} />
+
+## Exercises
+
+### 1. The product filter, twice more
+Rebuild station R2's product filter as a Vue single-file app (`npm create vue@latest`) and as a SvelteKit page (`npx sv create`). Count the lines in each, and note one thing each framework made easier and one it made harder.
+
+### 2. Try the Svelte playground
+Paste this station's `Todos.svelte` into the Svelte playground, add filters and a "clear completed" button, then open the JS output tab and read what the compiler produced.
+
+### 3. Pinia
+Move the Vue to-do list's state into a Pinia store with `defineStore`, and add a second component that shows the count of open tasks from the same store.

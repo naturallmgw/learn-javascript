@@ -1,0 +1,560 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Desktop and mobile apps"
+track: r
+module: r6
+meta: "about 65 minutes · progressive web apps · the web app manifest · service workers and caching strategies · working offline and syncing later · Electron's main and renderer processes · IPC and the preload bridge · Tauri · React Native and Expo · Capacitor · what each costs you · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript doesn't stop at the browser tab. The same skills build apps people install on their phones and computers: progressive web apps that work offline, desktop apps with Electron or Tauri, and phone apps with React Native or Capacitor. This last Silver station shows how each one works, what it costs, and how to make an app that keeps working without a connection."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r6-platforms" wide caption="Five ways to ship a JavaScript app outside the browser tab, from the lightest (a web app that can be installed) to the most native (React Native's real phone controls)." />
+
+## Progressive web apps
+
+A **progressive web app (PWA)** is an ordinary website with two additions that let the browser treat it like an app:
+
+1. A **web app manifest**: a JSON file that gives the name, icons, colours and start page, so the site can be installed to the home screen or the dock and open in its own window.
+2. A **service worker**: a script that sits between the page and the network. It can answer requests from a cache, so the app opens and works offline, and it can receive push notifications.
+
+```html
+<!-- in every page's <head> -->
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0f766e">
+```
+
+```json
+{
+  "name": "Pocket Notes",
+  "short_name": "Notes",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f766e",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
+```
+
+The service worker is registered from the page and then runs on its own, even when no tab is open:
+
+```js
+// main.js
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js");
+}
+```
+
+```js
+// sw.js: runs in the service worker
+const CACHE = "notes-v3";                                 // change the name to ship a new version
+const SHELL = ["/", "/app.js", "/style.css", "/icon-192.png"];
+
+self.addEventListener("install", (event) => {             // first run: save the app shell
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+});
+self.addEventListener("activate", (event) => {            // delete caches from old versions
+  event.waitUntil(caches.keys().then((keys) =>
+    Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))));
+});
+self.addEventListener("fetch", (event) => {               // every request from the page
+  event.respondWith(
+    caches.match(event.request).then((hit) => hit ?? fetch(event.request)),   // cache first
+  );
+});
+```
+
+Service workers only run on `https://` sites (and `localhost`), and only for pages from the same site. In real projects most people generate the worker with **Workbox** or a plugin such as `vite-plugin-pwa` rather than writing it by hand.
+
+<Callout kind="note" title="Why these labs pretend">
+The lab frames on this course are sandboxed, and a sandboxed frame has no origin, so it can't register a service worker. The labs below build the same logic with a fake network you can switch off, which is also the easiest way to see what each caching strategy does.
+</Callout>
+
+## Caching strategies
+
+The `fetch` handler decides, request by request, where an answer comes from. Four strategies cover nearly everything:
+
+| Strategy | How | Use for |
+| --- | --- | --- |
+| **Cache first** | cache; network only if missing | the app shell, fonts, images with versioned names |
+| **Network first** | network; cache if offline | pages and API data that should be fresh when possible |
+| **Stale while revalidate** | cache now, fetch in the background to update the cache for next time | avatars, feeds, things that may be a little old |
+| **Network only** | never cache | payments, sign-in, anything private |
+
+<Js title="Four caching strategies with a fake network">
+
+```js
+// A pretend network you can switch off, and a cache like the Cache API.
+let online = true, version = 1, requests = 0;
+const network = async (url) => {
+  requests++;
+  await new Promise((r) => setTimeout(r, 20));
+  if (!online) throw new TypeError("Failed to fetch");
+  return `${url} v${version}`;
+};
+const cache = new Map();
+
+const cacheFirst = async (url) => {
+  if (cache.has(url)) return cache.get(url) + " (cache)";
+  const body = await network(url);
+  cache.set(url, body);
+  return body + " (network)";
+};
+const networkFirst = async (url) => {
+  try {
+    const body = await network(url);
+    cache.set(url, body);
+    return body + " (network)";
+  } catch {
+    if (cache.has(url)) return cache.get(url) + " (cache, offline)";
+    return "offline page";
+  }
+};
+const staleWhileRevalidate = async (url) => {
+  const update = network(url).then((body) => cache.set(url, body)).catch(() => {});
+  if (cache.has(url)) return cache.get(url) + " (cache, updating in background)";
+  await update;
+  return cache.get(url) + " (network)";
+};
+
+console.log("cache first:  ", await cacheFirst("/logo.png"));
+version = 2;
+console.log("cache first:  ", await cacheFirst("/logo.png"), "← still v1: use versioned file names");
+
+console.log("network first:", await networkFirst("/news"));
+online = false;
+console.log("network first:", await networkFirst("/news"));
+online = true;
+
+console.log("swr:          ", await staleWhileRevalidate("/feed"));
+version = 3;
+console.log("swr:          ", await staleWhileRevalidate("/feed"));
+await new Promise((r) => setTimeout(r, 50));                      // the background update lands
+console.log("swr:          ", await staleWhileRevalidate("/feed"), "← next visit gets the new one");
+console.log("network requests made:", requests);
+```
+
+</Js>
+
+## Offline first
+
+Caching keeps the app *opening* offline. To keep it *working*, save the user's changes locally (IndexedDB, station O9, or `localStorage` for small things), show them at once, and send them to the server when the connection comes back. The browser fires `online` and `offline` events and has `navigator.onLine`; the **Background Sync** API lets a service worker retry later, where it's supported.
+
+<Dom title="Build: an offline-first notes app" height="330">
+
+```html
+<p>
+  <label><input type="checkbox" id="online" checked> Network connected</label>
+  <span id="badge"></span>
+</p>
+<form id="add"><input id="text" placeholder="Write a note" autocomplete="off"> <button>Save</button></form>
+<ul id="notes"></ul>
+<p><small id="server"></small></p>
+```
+
+```js
+// The "server": slow, and unreachable when the box is unticked.
+const serverNotes = [];
+let online = true;
+async function sendToServer(note) {
+  await new Promise((r) => setTimeout(r, 300));
+  if (!online) throw new Error("offline");
+  serverNotes.push(note.text);
+}
+
+const notes = [];            // what the user sees: saved locally first
+const outbox = [];           // changes waiting to reach the server
+
+function render() {
+  document.getElementById("notes").innerHTML = notes
+    .map((n) => `<li>${n.text.replace(/</g, "&lt;")} <small>${n.synced ? "✓ synced" : "⏳ waiting"}</small></li>`).join("");
+  document.getElementById("badge").textContent = online ? "" : `· offline, ${outbox.length} to send`;
+  document.getElementById("server").textContent = `Server has ${serverNotes.length}: ${serverNotes.join(", ")}`;
+}
+
+async function flush() {
+  while (online && outbox.length) {
+    const note = outbox[0];
+    try {
+      await sendToServer(note);
+      note.synced = true;
+      outbox.shift();                       // only remove it once the server has it
+    } catch {
+      break;                                // try again when we're back online
+    }
+    render();
+  }
+  render();
+}
+
+document.getElementById("add").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = document.getElementById("text");
+  if (!input.value.trim()) return;
+  const note = { id: crypto.randomUUID(), text: input.value.trim(), synced: false };
+  notes.push(note); outbox.push(note);      // 1. save locally and show it straight away
+  input.value = "";
+  render();
+  flush();                                  // 2. try to send it
+});
+
+// In a real app these would be window "online" and "offline" events.
+document.getElementById("online").addEventListener("change", (e) => {
+  online = e.target.checked;
+  console.log(online ? "back online: sending the outbox" : "gone offline");
+  render();
+  if (online) flush();
+});
+render();
+```
+
+</Dom>
+
+Untick the box, add two notes, tick it again: the notes appear at once, wait in the outbox, and are sent in order when the network returns. The `id` made on the device (`crypto.randomUUID()`) lets the server spot a note that arrives twice after a retry.
+
+## Desktop apps: Electron
+
+**Electron** packs Chromium and Node.js into one app, so a website becomes a desktop program for Windows, macOS and Linux. VS Code, Slack, Discord, Figma's desktop app and Obsidian are built with it. An Electron app has two kinds of process:
+
+- the **main process**, a Node.js program that creates windows, menus and tray icons and can use the file system and the operating system;
+- one **renderer process** per window, which is a web page. For safety it has **no** Node access.
+
+They talk by **IPC** (inter-process communication), and a **preload script** decides exactly which functions the page may call, through `contextBridge`:
+
+```js
+// main.js: the main process
+import { app, BrowserWindow, ipcMain, dialog } from "electron";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+ipcMain.handle("dialog:openText", async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog({ filters: [{ name: "Text", extensions: ["txt", "md"] }] });
+  return canceled ? null : readFile(filePaths[0], "utf8");
+});
+
+app.whenReady().then(() => {
+  const win = new BrowserWindow({
+    width: 900, height: 600,
+    webPreferences: { preload: path.join(import.meta.dirname, "preload.js") },   // contextIsolation is on by default
+  });
+  win.loadFile("index.html");            // or your Vite dev server's URL
+});
+```
+
+```js
+// preload.js: runs before the page, with a bridge into it
+const { contextBridge, ipcRenderer } = require("electron");
+contextBridge.exposeInMainWorld("api", {
+  openText: () => ipcRenderer.invoke("dialog:openText"),     // one narrow function, nothing more
+});
+```
+
+```js
+// renderer: ordinary page code (React, Vue, plain DOM…)
+document.querySelector("#open").onclick = async () => {
+  const text = await window.api.openText();
+  if (text !== null) document.querySelector("#editor").value = text;
+};
+```
+
+The lab below imitates that split with a `MessageChannel`, the same kind of message passing Electron uses: the "page" can only send messages, and the "main" side chooses what to answer.
+
+<Js title="How IPC between processes works">
+
+```js
+// Two ends of a channel: think "main process" and "renderer".
+const { port1: mainPort, port2: rendererPort } = new MessageChannel();
+
+// ── main process: a table of handlers, like ipcMain.handle ──
+const files = { "notes.txt": "Buy tea\nCall Mum", "secret.key": "hunter2" };
+const handlers = {
+  "app:version": () => "1.4.0",
+  "notes:read": (name) => {
+    if (!/^[\w-]+\.txt$/.test(name)) throw new Error("Only .txt notes may be read");
+    return files[name] ?? null;
+  },
+};
+mainPort.onmessage = async ({ data: { id, channel, args } }) => {
+  try {
+    if (!handlers[channel]) throw new Error(`No handler for ${channel}`);
+    mainPort.postMessage({ id, result: await handlers[channel](...args) });
+  } catch (err) {
+    mainPort.postMessage({ id, error: err.message });
+  }
+};
+
+// ── preload: turns messages into promises, like ipcRenderer.invoke ──
+let nextId = 0;
+const pending = new Map();
+rendererPort.onmessage = ({ data: { id, result, error } }) => {
+  const { resolve, reject } = pending.get(id);
+  pending.delete(id);
+  error ? reject(new Error(error)) : resolve(result);
+};
+const invoke = (channel, ...args) => new Promise((resolve, reject) => {
+  pending.set(++nextId, { resolve, reject });
+  rendererPort.postMessage({ id: nextId, channel, args });
+});
+const api = Object.freeze({                                   // contextBridge.exposeInMainWorld("api", …)
+  version: () => invoke("app:version"),
+  readNote: (name) => invoke("notes:read", name),
+});
+
+// ── renderer: the page only sees `api` ──
+console.log("version:", await api.version());
+console.log("notes.txt:", await api.readNote("notes.txt"));
+try { await api.readNote("secret.key"); } catch (e) { console.log("refused:", e.message); }
+console.log("api offers:", Object.keys(api));
+mainPort.close(); rendererPort.close();
+```
+
+</Js>
+
+The security rule for Electron: never expose a general function such as `invoke(anyChannel)` or `readFile(anyPath)` to the page. If an attacker ever gets a script into your page (an unescaped comment, a bad dependency), whatever the bridge offers, they can use. Keep each exposed function narrow and check its arguments in the main process.
+
+<Callout kind="tip" title="Packaging and updates">
+**Electron Forge** or **electron-builder** turns your app into installers (`.exe`, `.dmg`, `.AppImage`), and both can sign them and set up auto-updates. A hello-world Electron app is around 80 to 100 MB, because every app ships its own Chromium.
+</Callout>
+
+## Desktop apps: Tauri
+
+**Tauri** keeps the web front end but drops the bundled browser: it uses the operating system's own web view (WebView2 on Windows, WebKit on macOS and Linux) and a back end written in **Rust**. Installers are often 3 to 10 MB and use far less memory. The price: you write back-end code in Rust instead of JavaScript, and pages may render slightly differently on each system. Tauri 2 (2024) also builds iOS and Android apps.
+
+```rust
+// src-tauri/src/lib.rs: a command the page can call
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {name}! From Rust.")
+}
+```
+
+```js
+// in the page
+import { invoke } from "@tauri-apps/api/core";
+const message = await invoke("greet", { name: "Ada" });
+```
+
+Permissions are listed in a capabilities file, so the page can only use the commands and plugins (files, dialogs, shell) you allow, the same narrow-bridge idea as Electron's preload.
+
+## Phone apps: React Native and Capacitor
+
+**React Native** lets you write React components that turn into **real native controls**: `<View>`, `<Text>` and `<Pressable>` become iOS and Android views, not HTML. The JavaScript runs in Meta's **Hermes** engine. Instagram, Discord's phone apps and Shopify's apps use it. **Expo** is the recommended way to start: it handles builds, updates and device APIs (camera, location, notifications).
+
+```jsx
+// App.jsx, made with `npx create-expo-app@latest`
+import { useState } from "react";
+import { View, Text, Pressable, StyleSheet } from "react-native";
+
+export default function App() {
+  const [count, setCount] = useState(0);
+  return (
+    <View style={styles.screen}>
+      <Text style={styles.big}>{count}</Text>
+      <Pressable style={styles.button} onPress={() => setCount((c) => c + 1)}>
+        <Text style={{ color: "white" }}>Tap me</Text>
+      </Pressable>
+    </View>
+  );
+}
+const styles = StyleSheet.create({
+  screen: { flex: 1, alignItems: "center", justifyContent: "center" },
+  big: { fontSize: 64 },
+  button: { backgroundColor: "#0f766e", padding: 16, borderRadius: 12 },
+});
+```
+
+Everything from station R2 and R3 carries over (state, props, effects, hooks), but there's no DOM and no CSS files: styles are JavaScript objects, and layout is always flexbox.
+
+**Capacitor** (from the Ionic team) goes the other way: it wraps your existing web app, built with any framework, in a native shell with a web view, and gives it plugins for the camera, files, push notifications and so on. It's the quickest route from a working web app to the app stores; the app feels like a web page inside a phone app, which is fine for many business apps and less so for anything that needs smooth native gestures.
+
+## What each costs you
+
+| | PWA | Electron | Tauri | React Native | Capacitor |
+| --- | --- | --- | --- | --- | --- |
+| Runs on | any modern browser | Windows, macOS, Linux | desktop; phones (v2) | iOS, Android | iOS, Android (and web) |
+| Rendering | the browser | bundled Chromium | system web view | native controls | system web view |
+| Download size | tiny | large (~100 MB) | small (~5 MB) | medium | small to medium |
+| Native feel | web | web | web | native | web |
+| Code shared with your website | all of it | nearly all | nearly all (front end) | logic, not UI | nearly all |
+| App stores | optional | optional | yes (phones) | required on iOS | required on iOS |
+
+A sensible order: make a good **PWA** first; wrap it with **Capacitor** or **Tauri** when you need the app stores or deeper system access; choose **Electron** when you need Node's full power on the desktop; choose **React Native** when the app must feel native and the team knows React.
+
+## Challenges
+
+<JsCh ask="Write `staleWhileRevalidate(url)`: if `cache` has the url, return the cached value straight away and start `network(url)` in the background to refresh the cache (ignore network errors there). If it isn't cached, wait for the network, store the result and return it. `requests` counts network calls.">
+
+```js
+let version = 1, requests = 0;
+const network = async (url) => { requests++; await new Promise((r) => setTimeout(r, 10)); return `${url} v${version}`; };
+const cache = new Map();
+
+async function staleWhileRevalidate(url) {
+  return network(url);
+}
+```
+
+```js
+let version = 1, requests = 0;
+const network = async (url) => { requests++; await new Promise((r) => setTimeout(r, 10)); return `${url} v${version}`; };
+const cache = new Map();
+
+async function staleWhileRevalidate(url) {
+  const refresh = network(url).then((body) => { cache.set(url, body); return body; });
+  if (cache.has(url)) {
+    refresh.catch(() => {});
+    return cache.get(url);
+  }
+  return refresh;
+}
+```
+
+```js
+const out = [];
+out.push(await staleWhileRevalidate("/a"));
+version = 2;
+out.push(await staleWhileRevalidate("/a"));
+await new Promise((r) => setTimeout(r, 30));
+out.push(await staleWhileRevalidate("/a"));
+await new Promise((r) => setTimeout(r, 30));
+out.push(cache.get("/a"), requests);
+return out;
+```
+
+</JsCh>
+
+<JsCh ask="Write `createOutbox(send)` for an offline-first app. It returns `&#123; add(item), setOnline(flag), pending() &#125;`. Items are sent with `await send(item)` one at a time, in order, only while online; an item leaves the outbox only after `send` succeeds; if `send` throws, stop and keep it for later. `add` and `setOnline(true)` both start sending. `pending()` returns the waiting items. Both return a promise that settles when this round of sending is done.">
+
+```js
+function createOutbox(send) {
+  const queue = [];
+  let online = true;
+  return {
+    async add(item) { await send(item); },
+    async setOnline(flag) { online = flag; },
+    pending: () => [...queue],
+  };
+}
+```
+
+```js
+function createOutbox(send) {
+  const queue = [];
+  let online = true;
+  let busy = null;
+  async function flush() {
+    while (online && queue.length) {
+      try {
+        await send(queue[0]);
+      } catch {
+        return;
+      }
+      queue.shift();
+    }
+  }
+  const run = () => (busy ??= flush().finally(() => { busy = null; }));
+  return {
+    add(item) { queue.push(item); return run(); },
+    setOnline(flag) { online = flag; return flag ? run() : Promise.resolve(); },
+    pending: () => [...queue],
+  };
+}
+```
+
+```js
+const server = [];
+let reachable = true, failNext = false;
+const send = async (item) => {
+  await new Promise((r) => setTimeout(r, 5));
+  if (!reachable || failNext) { failNext = false; throw new Error("no network"); }
+  server.push(item);
+};
+const box = createOutbox(send);
+await box.add("a");
+await box.setOnline(false);
+await box.add("b"); await box.add("c");
+const whileOffline = [box.pending(), [...server]];
+reachable = true;
+await box.setOnline(true);
+failNext = true;
+await box.add("d");
+const afterFailure = [box.pending(), [...server]];
+await box.add("e");
+return [whileOffline, afterFailure, box.pending(), server];
+```
+
+</JsCh>
+
+<JsCh ask="Write the preload bridge for a desktop notes app. `makeApi(ipc)` must return a frozen object with exactly two functions: `version()`, which returns `ipc.invoke(&quot;app:version&quot;)`, and `readNote(name)`, which throws `Error(&quot;Bad note name&quot;)` unless the name is letters, digits, `-` or `_` followed by `.txt`, and otherwise returns `ipc.invoke(&quot;fs:read&quot;, &quot;notes/&quot; + name)`. Expose nothing else: no `ipc`, no `invoke`." parts="setup start sol check">
+
+```js
+const calls = [];
+const ipc = {
+  invoke: async (channel, ...args) => {
+    calls.push([channel, ...args].join(" "));
+    if (channel === "app:version") return "2.1.0";
+    if (channel === "fs:read") return `contents of ${args[0]}`;
+    if (channel === "fs:deleteAll") return "everything deleted!";
+  },
+};
+```
+
+```js
+function makeApi(ipc) {
+  return { ipc, invoke: ipc.invoke };
+}
+```
+
+```js
+function makeApi(ipc) {
+  return Object.freeze({
+    version: () => ipc.invoke("app:version"),
+    readNote(name) {
+      if (typeof name !== "string" || !/^[\w-]+\.txt$/.test(name)) throw new Error("Bad note name");
+      return ipc.invoke("fs:read", "notes/" + name);
+    },
+  });
+}
+```
+
+```js
+const api = makeApi(ipc);
+const out = [Object.keys(api).sort(), Object.isFrozen(api), await api.version(), await api.readNote("shopping-list.txt")];
+for (const bad of ["../../etc/passwd", "notes.md", "a b.txt", 42]) {
+  try { await api.readNote(bad); out.push("allowed " + bad); } catch (e) { out.push(e.message); }
+}
+out.push(calls);
+return out;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What two things turn a website into an installable PWA?", ["A database and a login", "A web app manifest and a service worker", "React and Vite", "An app store account"], 1, "The manifest describes the app; the service worker makes it work offline."],
+  ["Which caching strategy returns the cached copy at once and refreshes it in the background?", ["Cache first", "Network first", "Stale while revalidate", "Network only"], 2, "The next visit gets the fresh copy."],
+  ["In Electron, which process can use Node and the file system?", ["The renderer", "The main process", "Both, always", "Neither"], 1, "The page reaches it only through the preload bridge."],
+  ["Why are Tauri apps much smaller than Electron apps?", ["They're written in Rust only", "They use the system's web view instead of bundling Chromium", "They have no front end", "They're compressed"], 1, "The back end is Rust; the UI is still your web code."],
+  ["What does React Native render?", ["HTML in a web view", "Real native iOS and Android controls", "A canvas", "PDFs"], 1, "Capacitor is the one that uses a web view."],
+]} />
+
+## Exercises
+
+### 1. Make a real PWA
+Turn the to-do app you'll build in capstone Y1 (or any small Vite app) into a PWA with `vite-plugin-pwa`: a manifest, icons, and a service worker that precaches the app. Deploy it to GitHub Pages, install it on your phone, switch on airplane mode, and open it.
+
+### 2. A Markdown editor in Electron or Tauri
+Build a two-pane Markdown editor (text on the left, preview on the right) with Open and Save buttons that use the system's file dialogs. Make it with Electron Forge (`npx create-electron-app@latest`), or with Tauri (`npm create tauri-app@latest`), or both, and compare the installer sizes.
+
+### 3. Your first Expo app
+Create an app with `npx create-expo-app@latest`, open it on your phone with the Expo Go app, and rebuild the Stepper from station R2's first challenge with `View`, `Text` and `Pressable`.
