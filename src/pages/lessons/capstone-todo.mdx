@@ -1,0 +1,536 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a to-do app"
+track: x
+module: x1
+meta: "about 90 minutes · planning a small app · data as the single source of truth · pure update functions · rendering from state · event delegation · filters · editing in place · saving to localStorage · keyboard and screen-reader support · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Welcome to the Yellow line, where you build whole projects from what the other lines taught you. The first is the classic: a to-do app in plain JavaScript, with no framework. It's small enough to finish in one sitting and has every problem real apps have: state, rendering, events, editing, filters, saving, and keyboard users. You'll build it in three steps."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x1-todo" wide caption="The whole design in one loop: every action changes the array, the array is saved, and render() redraws the list from it. Nothing else touches the page." />
+
+## What you'll build
+
+Write the list of features before any code. It keeps the project finished instead of growing forever:
+
+1. Type a task and press Enter to add it. Empty text is ignored.
+2. Tick a task to mark it done; ✕ deletes it.
+3. Double-click a task to edit it: Enter saves, Escape cancels, saving empty text deletes it.
+4. Filters: All, Active, Done. A counter shows "3 items left".
+5. "Mark all as done" and "Clear done".
+6. Everything survives a reload.
+7. It all works with the keyboard and a screen reader.
+
+The plan uses one idea from station R1: **the data is the single source of truth**. The list of tasks lives in one array. Event handlers never edit the page; they change the array and call `render()`, which draws the page from the array. You'll never have a page that disagrees with the data.
+
+## Step 1: the data and pure updates
+
+Start with no page at all. A task is `{ id, text, done }`, and every change is a small **pure function** that takes the old list and returns a new one. Pure functions are easy to test, and you can test them right here in the console with `console.assert`, which prints only when something is wrong.
+
+<Js title="Step 1: the model, tested">
+
+```js
+let nextId = 1;
+const addTodo = (todos, text) => {
+  const clean = text.trim();
+  return clean ? [...todos, { id: nextId++, text: clean, done: false }] : todos;
+};
+const toggleTodo = (todos, id) => todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+const removeTodo = (todos, id) => todos.filter((t) => t.id !== id);
+const editTodo = (todos, id, text) =>
+  text.trim() ? todos.map((t) => (t.id === id ? { ...t, text: text.trim() } : t)) : removeTodo(todos, id);
+const setAll = (todos, done) => todos.map((t) => ({ ...t, done }));
+const clearDone = (todos) => todos.filter((t) => !t.done);
+const visible = (todos, filter) =>
+  filter === "active" ? todos.filter((t) => !t.done) : filter === "done" ? todos.filter((t) => t.done) : todos;
+const itemsLeft = (todos) => {
+  const n = todos.filter((t) => !t.done).length;
+  return `${n} ${n === 1 ? "item" : "items"} left`;
+};
+
+// Tests: silence means they pass.
+let todos = [];
+todos = addTodo(todos, "  Buy tea ");
+todos = addTodo(todos, "   ");
+todos = addTodo(todos, "Call Mum");
+console.assert(todos.length === 2, "empty text is ignored");
+console.assert(todos[0].text === "Buy tea", "text is trimmed");
+
+const before = todos;
+todos = toggleTodo(todos, 1);
+console.assert(todos[0].done && !before[0].done, "toggle makes a new list and leaves the old one alone");
+console.assert(itemsLeft(todos) === "1 item left", "singular");
+console.assert(visible(todos, "done").length === 1 && visible(todos, "active")[0].text === "Call Mum", "filters");
+
+todos = editTodo(todos, 2, "Call Mum at 6");
+console.assert(todos[1].text === "Call Mum at 6", "edit");
+todos = editTodo(todos, 2, "  ");
+console.assert(todos.length === 1, "editing to empty deletes");
+
+todos = setAll(addTodo(todos, "Water plants"), true);
+console.assert(itemsLeft(todos) === "0 items left", "mark all");
+console.assert(clearDone(todos).length === 0, "clear done");
+
+console.log("All tests ran. Final list:", todos);
+```
+
+</Js>
+
+## Step 2: render from state, with one listener
+
+Now the page. `render()` empties the list and rebuilds it from the array. Text goes in with `textContent`, never `innerHTML`, so a task called `<img src=x onerror=…>` is shown as text instead of running (station N7).
+
+Instead of a listener on every checkbox, put **one** listener on the `<ul>` and look at `event.target` to see what was clicked (event delegation, station O4). It keeps working for items added later, and each `<li>` carries its task's id in `data-id`.
+
+<Dom title="Step 2: render() and event delegation" height="260">
+
+```html
+<form id="new"><input id="text" placeholder="What needs doing?" aria-label="New task" autocomplete="off"> <button>Add</button></form>
+<ul id="list"></ul>
+<p id="count" aria-live="polite"></p>
+<style>
+  ul { padding: 0 } li { list-style: none; padding: 4px 0 }
+  li.done label { text-decoration: line-through; color: gray }
+</style>
+```
+
+```js
+let nextId = 1;
+let todos = [{ id: nextId++, text: "Try event delegation", done: false }];
+
+function render() {
+  const list = document.getElementById("list");
+  list.replaceChildren(...todos.map((t) => {
+    const li = document.createElement("li");
+    li.dataset.id = t.id;
+    li.classList.toggle("done", t.done);
+    li.innerHTML = `<input type="checkbox" class="toggle"> <label></label> <button class="remove" aria-label="Delete">✕</button>`;
+    li.querySelector(".toggle").checked = t.done;
+    li.querySelector("label").textContent = t.text;          // safe: never innerHTML for user text
+    return li;
+  }));
+  const left = todos.filter((t) => !t.done).length;
+  document.getElementById("count").textContent = `${left} ${left === 1 ? "item" : "items"} left`;
+}
+
+document.getElementById("new").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = document.getElementById("text");
+  if (input.value.trim()) todos = [...todos, { id: nextId++, text: input.value.trim(), done: false }];
+  input.value = "";
+  render();
+});
+
+// One listener for every item, now and later.
+document.getElementById("list").addEventListener("click", (e) => {
+  const li = e.target.closest("li");
+  if (!li) return;
+  const id = Number(li.dataset.id);
+  if (e.target.matches(".toggle")) todos = todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t));
+  if (e.target.matches(".remove")) todos = todos.filter((t) => t.id !== id);
+  console.log(e.target.className, "on task", id);
+  render();
+});
+
+render();
+```
+
+</Dom>
+
+## Step 3: the whole app
+
+The finished version adds the rest of the list: filters, editing, "mark all", "clear done", saving, and keyboard support. It keeps all state in one object, `state = { todos, filter }`, and every change goes through one function, `update(change)`, which saves and re-renders. That one funnel is why adding a feature never breaks saving.
+
+<Callout kind="note" title="Saving in the lab">
+The lab frame is sandboxed and has no `localStorage`, so the code falls back to a stand-in kept in memory, and the "Simulate a reload" button throws the app's state away and loads it back from storage, which is exactly what a reload does. Copy the code into a file of your own and it uses the real `localStorage` with no changes.
+</Callout>
+
+<Dom title="Build: the complete to-do app" height="420">
+
+```html
+<main class="app">
+  <h2>To do</h2>
+  <form id="new"><input id="new-text" placeholder="What needs doing? (Enter adds)" aria-label="New task" autocomplete="off"></form>
+  <label class="all"><input type="checkbox" id="toggle-all"> Mark all as done</label>
+  <ul id="list" aria-label="Tasks"></ul>
+  <footer>
+    <span id="count" aria-live="polite"></span>
+    <span role="group" aria-label="Show">
+      <button data-filter="all">All</button><button data-filter="active">Active</button><button data-filter="done">Done</button>
+    </span>
+    <button id="clear">Clear done</button>
+  </footer>
+  <p><button id="reload">Simulate a reload</button> <small id="note"></small></p>
+</main>
+<style>
+  .app { font: 15px system-ui; max-width: 520px }
+  #new-text { width: 100%; padding: 8px; font-size: 15px; box-sizing: border-box }
+  ul { padding: 0; margin: 8px 0 } li { list-style: none; display: flex; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid #eee }
+  li label { flex: 1 } li.done label { text-decoration: line-through; color: gray }
+  li .edit { flex: 1; font: inherit; padding: 3px }
+  .remove { border: 0; background: none; cursor: pointer; color: crimson }
+  footer { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 13px }
+  [aria-pressed="true"] { font-weight: bold; outline: 2px solid teal }
+</style>
+```
+
+```js
+// ── storage: real localStorage, or a stand-in where there isn't one ──
+const KEY = "todo-app-v1";
+const storage = (() => {
+  try { localStorage.setItem("probe", "1"); localStorage.removeItem("probe"); return localStorage; }
+  catch { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; }
+})();
+const load = () => {
+  try { return JSON.parse(storage.getItem(KEY)) ?? { todos: [], filter: "all", nextId: 1 }; }
+  catch { return { todos: [], filter: "all", nextId: 1 }; }       // damaged data: start fresh
+};
+
+// ── state and the one way to change it ──
+let state = load();
+let editingId = null;                                             // UI-only, not saved
+function update(change) {
+  state = change(state);
+  storage.setItem(KEY, JSON.stringify(state));
+  render();
+}
+
+const shown = () => state.todos.filter((t) => state.filter === "all" || (state.filter === "done") === t.done);
+const $ = (sel) => document.querySelector(sel);
+
+// ── render: draw everything from state ──
+function render() {
+  $("#list").replaceChildren(...shown().map((t) => {
+    const li = document.createElement("li");
+    li.dataset.id = t.id;
+    li.classList.toggle("done", t.done);
+    if (t.id === editingId) {
+      const input = Object.assign(document.createElement("input"), { className: "edit", value: t.text });
+      input.setAttribute("aria-label", "Edit task");
+      li.append(input);
+      queueMicrotask(() => { input.focus(); input.select(); });
+    } else {
+      li.innerHTML = `<input type="checkbox" class="toggle"><label></label><button class="remove">✕</button>`;
+      li.querySelector(".toggle").checked = t.done;
+      li.querySelector(".toggle").setAttribute("aria-label", `Done: ${t.text}`);
+      li.querySelector(".remove").setAttribute("aria-label", `Delete ${t.text}`);
+      li.querySelector("label").textContent = t.text;
+    }
+    return li;
+  }));
+  const left = state.todos.filter((t) => !t.done).length;
+  $("#count").textContent = `${left} ${left === 1 ? "item" : "items"} left`;
+  $("#toggle-all").checked = state.todos.length > 0 && left === 0;
+  $("#clear").hidden = !state.todos.some((t) => t.done);
+  for (const b of document.querySelectorAll("[data-filter]")) b.setAttribute("aria-pressed", b.dataset.filter === state.filter);
+}
+
+// ── events ──
+$("#new").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("#new-text").value.trim();
+  if (!text) return;
+  update((s) => ({ ...s, nextId: s.nextId + 1, todos: [...s.todos, { id: s.nextId, text, done: false }] }));
+  $("#new-text").value = "";
+});
+
+$("#list").addEventListener("change", (e) => {
+  if (!e.target.matches(".toggle")) return;
+  const id = Number(e.target.closest("li").dataset.id);
+  update((s) => ({ ...s, todos: s.todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t)) }));
+});
+$("#list").addEventListener("click", (e) => {
+  if (!e.target.matches(".remove")) return;
+  const id = Number(e.target.closest("li").dataset.id);
+  update((s) => ({ ...s, todos: s.todos.filter((t) => t.id !== id) }));
+});
+
+// Editing: double-click (or Enter on a focused label) starts; Enter saves, Escape cancels, blur saves.
+const startEdit = (li) => { editingId = Number(li.dataset.id); render(); };
+function finishEdit(input, save) {
+  const id = editingId;
+  editingId = null;
+  if (!save) return render();
+  const text = input.value.trim();
+  update((s) => ({ ...s, todos: text ? s.todos.map((t) => (t.id === id ? { ...t, text } : t)) : s.todos.filter((t) => t.id !== id) }));
+}
+$("#list").addEventListener("dblclick", (e) => { if (e.target.matches("label")) startEdit(e.target.closest("li")); });
+$("#list").addEventListener("keydown", (e) => {
+  if (e.target.matches(".edit")) {
+    if (e.key === "Enter") finishEdit(e.target, true);
+    if (e.key === "Escape") finishEdit(e.target, false);
+  } else if (e.target.matches(".toggle") && e.key === "F2") {
+    startEdit(e.target.closest("li"));                            // keyboard users: F2 edits
+  }
+});
+$("#list").addEventListener("focusout", (e) => { if (e.target.matches(".edit") && editingId !== null) finishEdit(e.target, true); });
+
+$("#toggle-all").addEventListener("change", (e) =>
+  update((s) => ({ ...s, todos: s.todos.map((t) => ({ ...t, done: e.target.checked })) })));
+$("#clear").addEventListener("click", () => update((s) => ({ ...s, todos: s.todos.filter((t) => !t.done) })));
+for (const b of document.querySelectorAll("[data-filter]")) {
+  b.addEventListener("click", () => update((s) => ({ ...s, filter: b.dataset.filter })));
+}
+
+$("#reload").addEventListener("click", () => {
+  state = load(); editingId = null; render();
+  $("#note").textContent = `Reloaded: ${state.todos.length} tasks came back from storage.`;
+});
+
+render();
+```
+
+</Dom>
+
+Things to try: add three tasks, double-click one and press Escape, tick one and choose "Active", then "Simulate a reload". Every one of them is a call to `update`. With the keyboard alone: Tab to a checkbox, Space ticks it, F2 edits it.
+
+<Callout kind="tip" title="Where the bugs hide">
+Most to-do app bugs come from two places: the edit box losing focus *and* getting Enter (saving twice), and ids. The code above sets `editingId = null` before saving, so the blur that follows a re-render does nothing, and it keeps `nextId` in the saved state, so ids stay unique after a reload. Using `Date.now()` as an id can give two tasks the same id when they're added in the same millisecond.
+</Callout>
+
+## Make it yours
+
+Copy the HTML and JavaScript into `index.html` and `app.js` (with `<script type="module" src="app.js">`), open it with a local server (station P3's `npx vite`), and it saves for real. Then deploy it to GitHub Pages and you have your first finished app online. Splitting it into modules (`store.js`, `render.js`, `main.js`) and adding the tests from step 1 with `node --test` (station N9) are good next steps.
+
+## Challenges
+
+<JsCh ask="Write a reducer for the to-do app: `reducer(state, action)` returns a new state and never changes the old one. `state` is `&#123; todos, nextId &#125;`. Actions: `&#123; type: &quot;added&quot;, text &#125;` (trimmed, ignored if empty, id from `nextId`), `&#123; type: &quot;toggled&quot;, id &#125;`, `&#123; type: &quot;edited&quot;, id, text &#125;` (empty text deletes), `&#123; type: &quot;removed&quot;, id &#125;`, `&#123; type: &quot;allSet&quot;, done &#125;` and `&#123; type: &quot;doneCleared&quot; &#125;`. Unknown actions return the state unchanged.">
+
+```js
+function reducer(state, action) {
+  switch (action.type) {
+    case "added":
+      state.todos.push({ id: state.nextId, text: action.text, done: false });
+      return state;
+    default:
+      return state;
+  }
+}
+```
+
+```js
+function reducer(state, action) {
+  const { todos } = state;
+  switch (action.type) {
+    case "added": {
+      const text = action.text.trim();
+      if (!text) return state;
+      return { todos: [...todos, { id: state.nextId, text, done: false }], nextId: state.nextId + 1 };
+    }
+    case "toggled":
+      return { ...state, todos: todos.map((t) => (t.id === action.id ? { ...t, done: !t.done } : t)) };
+    case "edited": {
+      const text = action.text.trim();
+      if (!text) return { ...state, todos: todos.filter((t) => t.id !== action.id) };
+      return { ...state, todos: todos.map((t) => (t.id === action.id ? { ...t, text } : t)) };
+    }
+    case "removed":
+      return { ...state, todos: todos.filter((t) => t.id !== action.id) };
+    case "allSet":
+      return { ...state, todos: todos.map((t) => ({ ...t, done: action.done })) };
+    case "doneCleared":
+      return { ...state, todos: todos.filter((t) => !t.done) };
+    default:
+      return state;
+  }
+}
+```
+
+```js
+const s0 = Object.freeze({ todos: Object.freeze([]), nextId: 1 });
+const steps = [
+  { type: "added", text: " Tea " }, { type: "added", text: "  " }, { type: "added", text: "Rice" },
+  { type: "added", text: "Oil" }, { type: "toggled", id: 2 }, { type: "edited", id: 1, text: "Green tea" },
+  { type: "edited", id: 3, text: "" }, { type: "nonsense" },
+];
+const states = [s0];
+try {
+  for (const a of steps) states.push(reducer(states.at(-1), a));
+} catch (e) {
+  return "It changed a frozen state: " + e.message;
+}
+const last = states.at(-1);
+const all = reducer(last, { type: "allSet", done: true });
+const cleared = reducer(reducer(last, { type: "toggled", id: 1 }), { type: "doneCleared" });
+return [JSON.stringify(last), states[7] === states[8], JSON.stringify(all.todos.map((t) => t.done)), JSON.stringify(cleared), reducer(last, { type: "removed", id: 1 }).todos.length];
+```
+
+</JsCh>
+
+<DomCh ask="Add filters. The three buttons should set the filter (keep it in a variable), the list should show only matching tasks, the chosen button gets `aria-pressed=&quot;true&quot;` (the others `&quot;false&quot;`), and `#count` should say `1 item left` or `N items left` (counting all unfinished tasks, whatever the filter).">
+
+```html
+<p><button data-filter="all">All</button> <button data-filter="active">Active</button> <button data-filter="done">Done</button></p>
+<ul id="list"></ul>
+<p id="count"></p>
+```
+
+```js
+const todos = [
+  { id: 1, text: "Tea", done: true },
+  { id: 2, text: "Rice", done: false },
+  { id: 3, text: "Oil", done: true },
+  { id: 4, text: "Mangoes", done: false },
+];
+let filter = "all";
+
+function render() {
+  document.getElementById("list").replaceChildren(...todos.map((t) => {
+    const li = document.createElement("li");
+    li.textContent = t.text;
+    return li;
+  }));
+  document.getElementById("count").textContent = `${todos.length} items`;
+}
+render();
+```
+
+```js
+const todos = [
+  { id: 1, text: "Tea", done: true },
+  { id: 2, text: "Rice", done: false },
+  { id: 3, text: "Oil", done: true },
+  { id: 4, text: "Mangoes", done: false },
+];
+let filter = "all";
+
+function render() {
+  const shown = todos.filter((t) => filter === "all" || (filter === "done") === t.done);
+  document.getElementById("list").replaceChildren(...shown.map((t) => {
+    const li = document.createElement("li");
+    li.textContent = t.text;
+    return li;
+  }));
+  const left = todos.filter((t) => !t.done).length;
+  document.getElementById("count").textContent = `${left} ${left === 1 ? "item" : "items"} left`;
+  for (const b of document.querySelectorAll("[data-filter]")) b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
+}
+for (const b of document.querySelectorAll("[data-filter]")) {
+  b.addEventListener("click", () => { filter = b.dataset.filter; render(); });
+}
+render();
+```
+
+```js
+const items = () => [...document.querySelectorAll("#list li")].map((li) => li.textContent).join(",");
+const pressed = () => [...document.querySelectorAll("[data-filter]")].map((b) => b.getAttribute("aria-pressed")).join(",");
+const click = (f) => document.querySelector(`[data-filter="${f}"]`).click();
+const out = [items(), pressed(), document.getElementById("count").textContent];
+click("active"); out.push(items(), pressed());
+click("done"); out.push(items(), pressed(), document.getElementById("count").textContent);
+todos[1].done = true; click("all"); out.push(items(), document.getElementById("count").textContent);
+return out;
+```
+
+</DomCh>
+
+<DomCh ask="Add editing in place. Double-clicking a task's `&lt;label&gt;` replaces it with an `&lt;input class=&quot;edit&quot;&gt;` holding the text. In that input, Enter saves the trimmed text (empty text deletes the task) and Escape cancels. Keep `editingId` in a variable and draw everything in `render()`; use one listener on the list for each event type.">
+
+```html
+<ul id="list"></ul>
+```
+
+```js
+let todos = [{ id: 1, text: "Tea" }, { id: 2, text: "Rice" }, { id: 3, text: "Oil" }];
+let editingId = null;
+
+function render() {
+  document.getElementById("list").replaceChildren(...todos.map((t) => {
+    const li = document.createElement("li");
+    li.dataset.id = t.id;
+    const label = document.createElement("label");
+    label.textContent = t.text;
+    li.append(label);
+    return li;
+  }));
+}
+render();
+```
+
+```js
+let todos = [{ id: 1, text: "Tea" }, { id: 2, text: "Rice" }, { id: 3, text: "Oil" }];
+let editingId = null;
+
+function render() {
+  document.getElementById("list").replaceChildren(...todos.map((t) => {
+    const li = document.createElement("li");
+    li.dataset.id = t.id;
+    if (t.id === editingId) {
+      const input = document.createElement("input");
+      input.className = "edit";
+      input.value = t.text;
+      li.append(input);
+      queueMicrotask(() => input.focus());
+    } else {
+      const label = document.createElement("label");
+      label.textContent = t.text;
+      li.append(label);
+    }
+    return li;
+  }));
+}
+const list = document.getElementById("list");
+list.addEventListener("dblclick", (e) => {
+  if (!e.target.matches("label")) return;
+  editingId = Number(e.target.closest("li").dataset.id);
+  render();
+});
+list.addEventListener("keydown", (e) => {
+  if (!e.target.matches(".edit")) return;
+  if (e.key === "Escape") { editingId = null; render(); }
+  if (e.key === "Enter") {
+    const id = editingId, text = e.target.value.trim();
+    editingId = null;
+    todos = text ? todos.map((t) => (t.id === id ? { ...t, text } : t)) : todos.filter((t) => t.id !== id);
+    render();
+  }
+});
+render();
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 20));
+const read = () => [...document.querySelectorAll("#list li")].map((li) => li.querySelector(".edit") ? "[" + li.querySelector(".edit").value + "]" : li.textContent).join(",");
+const label = (i) => document.querySelectorAll("#list li")[i].querySelector("label");
+const key = (k) => document.querySelector(".edit")?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+const out = [];
+label(1).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await tick(); out.push(read());
+document.querySelector(".edit") && (document.querySelector(".edit").value = "  Basmati rice "); key("Enter"); await tick(); out.push(read());
+label(0).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await tick();
+document.querySelector(".edit") && (document.querySelector(".edit").value = "Coffee"); key("Escape"); await tick(); out.push(read());
+label(2).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await tick();
+document.querySelector(".edit") && (document.querySelector(".edit").value = "   "); key("Enter"); await tick(); out.push(read());
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["In this app, what may an event handler change directly?", ["The page", "The data, through update(); render() then redraws the page", "Both", "Only CSS"], 1, "One source of truth means one direction of change."],
+  ["Why put task text in with `textContent` instead of `innerHTML`?", ["It's faster", "So text like <img onerror=…> is shown, not run", "innerHTML can't hold text", "To keep spaces"], 1, "User text must never become HTML."],
+  ["Why one listener on the `<ul>` instead of one per item?", ["Browsers allow only one", "It works for items added later and needs no cleanup", "It's required for checkboxes", "It runs earlier"], 1, "That's event delegation."],
+  ["Why keep `nextId` in the saved state?", ["To count tasks", "So ids stay unique after a reload", "For sorting", "localStorage needs it"], 1, "Restarting from 1 would reuse ids that already exist."],
+  ["How do keyboard users edit a task in the finished app?", ["They can't", "Tab to its checkbox and press F2", "Double-click", "Press Delete"], 1, "Every mouse action needs a keyboard way too."],
+]} />
+
+## Exercises
+
+### 1. Ship it
+Put the finished app in its own repository with `index.html`, `style.css` and `app.js`, deploy it to GitHub Pages (station P6's workflow), and check it on your phone.
+
+### 2. Due dates and sorting
+Add an optional due date to each task (`<input type="date">`), show overdue tasks in red, and add a "sort by due date" option. Keep the pure functions from step 1 and add tests for the new ones.
+
+### 3. The same app in a framework
+Rebuild it in React (station R2's patterns plus `useReducer` with your reducer from challenge 1), then in Vue. Which parts of the plain version disappeared, and which stayed almost the same?

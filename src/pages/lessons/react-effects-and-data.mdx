@@ -268,7 +268,9 @@ function BookSearch() {
   const query = useDebounce(text.trim(), 300);
   const { data = [], loading, fromCache } = useSearch(query);
   const inputRef = useRef(null);
-  useEffect(() => { inputRef.current.focus(); }, []);          // focus once, on mount
+  // A ref reaches the real <input>. (Real apps often focus on mount with
+  // useEffect(() => inputRef.current.focus(), []); here a button does it, so
+  // the lab doesn't pull the lesson page down to it when the page loads.)
 
   const sorted = useMemo(
     () => [...data].sort((a, b) => (newestFirst ? b.year - a.year : a.title.localeCompare(b.title))),
@@ -277,6 +279,7 @@ function BookSearch() {
   return (
     <>
       <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search books" />{" "}
+      <button onClick={() => inputRef.current.focus()}>Focus the box</button>{" "}
       <label><input type="checkbox" checked={newestFirst} onChange={(e) => setNewestFirst(e.target.checked)} /> newest first</label>
       <p><small>{loading ? "Loading…" : `${sorted.length} books${fromCache ? " (from cache)" : ""} · requests so far: ${calls}`}</small></p>
       <ul>{sorted.map((b) => <li key={b.id}>{b.title} ({b.year})</li>)}</ul>
@@ -474,11 +477,14 @@ createRoot(document.getElementById("root")).render(<UserCard />);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const btn = (n) => [...document.querySelectorAll("button")].find((b) => b.textContent === "User " + n);
 const status = () => document.getElementById("status").textContent;
+const until = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await wait(20); };
 btn(1).click(); await wait(10); btn(2).click(); await wait(20);
 const during = status();
-await wait(400);
+await until(() => status() !== "Loading…");
+await wait(400); // long enough for user 1's slow answer to arrive too
 const after = status();
-btn(3).click(); await wait(150);
+btn(3).click();
+await until(() => status() !== "Loading…" && status() !== after);
 return [during, after, status()];
 ```
 
