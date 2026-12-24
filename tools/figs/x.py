@@ -60,14 +60,14 @@ f.save('x4-api')
 # x5: full stack
 f = Fig(900, 270)
 f.text(20, 28, 'The notes app, end to end', size=16, weight=700, mono=False)
-f.box(30, 70, 230, 100, 'React front end', col='b', size=13, sub='static files on Pages')
-f.box(335, 70, 230, 100, 'notes API', col='x', size=13, sub='Node + Express on a server')
+f.box(30, 70, 230, 100, 'React front end', col='b', size=13, sub='built files, sent by the server')
+f.box(335, 70, 230, 100, 'notes API', col='x', size=13, sub='Node + Express, same server')
 f.box(640, 70, 230, 100, 'SQLite file', col='n', size=13, sub='on the server’s disk')
 f.arrow(262, 105, 333, 105, stroke='ink', sw=2); f.arrow(333, 135, 262, 135, stroke='mute', sw=1.6)
 f.arrow(567, 120, 638, 120, stroke='ink', sw=2)
-f.text(297, 98, 'fetch + token', size=11, anchor='middle', fill='mute'); f.text(297, 152, 'JSON', size=11, anchor='middle', fill='mute')
+f.text(297, 98, 'fetch + cookie', size=11, anchor='middle', fill='mute'); f.text(297, 152, 'JSON', size=11, anchor='middle', fill='mute')
 f.text(30, 205, 'Optimistic update: show the change at once → send it → if it fails, put it back and say so.', size=12.5, mono=False)
-f.note(30, 248, 'Two deploys, one CORS rule between them, and secrets only on the server.', size=13)
+f.note(30, 248, 'One origin: one deploy, no CORS, and the session cookie just works.', size=13)
 f.save('x5-fullstack')
 
 # x6: four small libraries

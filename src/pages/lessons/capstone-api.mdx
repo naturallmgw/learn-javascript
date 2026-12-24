@@ -1,0 +1,939 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a tested REST API"
+track: x
+module: x4
+meta: "about 110 minutes · designing the endpoints first · layers: database, repository, validation, routes, app, server · migrations · transactions · safe searching with LIKE · consistent JSON errors · request logging · dependency injection · automated tests with node:test · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The fourth project moves to the server: the API behind a notes app, built the way a team would build it. Notes live in SQLite, the code is split into layers that each do one job, every error comes back in the same shape, and a test suite checks every route, so you can change it later without fear. Capstone Y5 then puts a React front end on it."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x4-api" wide caption="A request passes down through the layers and the answer comes back up. Each layer only talks to the one below it, so the tests can build the app around an empty test database, and the SQL never leaks into a route." />
+
+## Design the API before writing it
+
+Write the endpoints down first, as a table. It's the contract with whoever builds the front end, and it's much cheaper to change now than after both sides are written.
+
+| Method and path | Does | Answers |
+|---|---|---|
+| `GET /api/notes?search=&tag=` | lists notes, pinned first, then newest | `200` and an array |
+| `GET /api/notes/:id` | one note | `200`, or `404` |
+| `POST /api/notes` | creates a note from `title`, `body`, `tags`, `pinned` | `201` with a `Location` header, or `422` |
+| `PATCH /api/notes/:id` | changes only the fields sent | `200`, `404` or `422` |
+| `DELETE /api/notes/:id` | deletes it | `204`, or `404` |
+| `GET /health` | says the server is up, for the host's checks | `200` |
+
+Every error has the same shape, so the front end needs one piece of code to show them:
+
+```json
+{ "error": { "code": "invalid", "message": "The note isn't valid", "details": ["title: required text"] } }
+```
+
+And the code is split into **layers**, one per file in a real project:
+
+| File | Its one job | Knows about |
+|---|---|---|
+| `db.js` | open the database and run migrations | SQLite |
+| `notes-repo.js` | every SQL statement for notes | SQL, not HTTP |
+| `validate.js` | check what clients send | plain objects |
+| `routes.js` | turn requests into repository calls | HTTP, not SQL |
+| `app.js` | put middleware, routes and the error handler together | the layers, not the port |
+| `server.js` | open the database and listen on a port | configuration |
+
+The labs keep each "file" as a marked section of one program, so you can run it here.
+
+## Step 1: the database and the repository
+
+The schema changes over a project's life, so it's built by **migrations**: a list of changes applied in order, each exactly once. SQLite keeps a free number in every database, `PRAGMA user_version`, which is perfect for remembering how many have run. Each migration runs in a **transaction**, so a failure leaves the database as it was. Once a migration has been shipped you never edit it; you add a new one (like the third one here).
+
+Tags get their own table, `note_tags`, with one row per tag. That lets SQL find "every note tagged home" with an index instead of scanning text, and `ON DELETE CASCADE` removes a note's tags when the note goes.
+
+The **repository** is the only code that writes SQL. Everything uses prepared statements with `?` placeholders (station N6), including the search, whose `LIKE` pattern also needs its own `%` and `_` escaped, or searching for "50%" would match "50 seats".
+
+<Node title="Step 1: migrations and a notes repository">
+
+```js
+import { DatabaseSync } from "node:sqlite";
+
+// ---------- db.js: open the database and bring its tables up to date ----------
+const MIGRATIONS = [
+  `CREATE TABLE notes (
+     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+     title      TEXT NOT NULL,
+     body       TEXT NOT NULL DEFAULT '',
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE note_tags (
+     note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+     tag     TEXT NOT NULL,
+     PRIMARY KEY (note_id, tag)
+   )`,
+  `ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,   // added later: a new migration, never an edit
+];
+
+function openDb(file = ":memory:", log = console.log) {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA foreign_keys = ON");
+  const done = db.prepare("PRAGMA user_version").get().user_version;   // how many migrations ran before
+  for (let v = done; v < MIGRATIONS.length; v++) {
+    db.exec("BEGIN");
+    try {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec("COMMIT");
+      log(`migration ${v + 1} applied`);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  return db;
+}
+
+// ---------- notes-repo.js: every SQL statement for notes, and nothing else ----------
+function notesRepo(db, now = () => new Date().toISOString()) {
+  const byId = db.prepare("SELECT * FROM notes WHERE id = ?");
+  const tagsOf = db.prepare("SELECT tag FROM note_tags WHERE note_id = ? ORDER BY tag");
+  const clearTags = db.prepare("DELETE FROM note_tags WHERE note_id = ?");
+  const addTag = db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
+
+  const toNote = (row) => row && {
+    id: row.id, title: row.title, body: row.body, pinned: row.pinned === 1,
+    tags: tagsOf.all(row.id).map((r) => r.tag), createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+  const setTags = (id, tags) => { clearTags.run(id); for (const t of new Set(tags)) addTag.run(id, t); };
+  const transaction = (fn) => {
+    db.exec("BEGIN");
+    try { const result = fn(); db.exec("COMMIT"); return result; }
+    catch (err) { db.exec("ROLLBACK"); throw err; }
+  };
+  const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => "\\" + c);   // so "50%" means the text "50%"
+
+  const repo = {
+    get: (id) => toNote(byId.get(id)),
+    list({ search = "", tag = "" } = {}) {
+      const where = [], args = [];
+      if (search) {
+        where.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')");
+        args.push(`%${escapeLike(search)}%`, `%${escapeLike(search)}%`);
+      }
+      if (tag) { where.push("id IN (SELECT note_id FROM note_tags WHERE tag = ?)"); args.push(tag); }
+      const sql = `SELECT * FROM notes ${where.length ? "WHERE " + where.join(" AND ") : ""}
+                   ORDER BY pinned DESC, updated_at DESC, id DESC`;
+      return db.prepare(sql).all(...args).map(toNote);
+    },
+    create({ title, body = "", tags = [], pinned = false }) {
+      return transaction(() => {
+        const t = now();
+        const { lastInsertRowid } = db.prepare(
+          "INSERT INTO notes (title, body, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(title, body, pinned ? 1 : 0, t, t);
+        setTags(Number(lastInsertRowid), tags);
+        return repo.get(Number(lastInsertRowid));
+      });
+    },
+    update(id, changes) {
+      return transaction(() => {
+        const old = repo.get(id);
+        if (!old) return null;
+        const next = { ...old, ...changes };
+        db.prepare("UPDATE notes SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?")
+          .run(next.title, next.body, next.pinned ? 1 : 0, now(), id);
+        if (changes.tags) setTags(id, changes.tags);
+        return repo.get(id);
+      });
+    },
+    remove: (id) => db.prepare("DELETE FROM notes WHERE id = ?").run(id).changes > 0,
+  };
+  return repo;
+}
+
+// ---------- trying it out, with a fake clock so the output is the same every run ----------
+let clock = Date.parse("2026-01-05T09:00:00Z");
+const now = () => new Date((clock += 60_000)).toISOString();
+
+const db = openDb();
+const notes = notesRepo(db, now);
+notes.create({ title: "Shopping", body: "Rice, lentils, 50% off tea", tags: ["home"] });
+notes.create({ title: "Talk ideas", body: "Event loop, closures", tags: ["work", "talks"] });
+const plan = notes.create({ title: "Trip plan", body: "Book the train", tags: ["travel", "home", "home"] });
+
+console.log(plan);
+console.log("All titles:", notes.list().map((n) => n.title));
+console.log("Tagged home:", notes.list({ tag: "home" }).map((n) => n.title));
+console.log("Search 50%:", notes.list({ search: "50%" }).map((n) => n.title));
+console.log("Search '; DROP TABLE notes; --:", notes.list({ search: "'; DROP TABLE notes; --" }).length, "matches, and the table is still there");
+
+notes.update(1, { pinned: true, tags: ["home", "food"] });
+console.log("Pinned first:", notes.list().map((n) => `${n.pinned ? "📌 " : ""}${n.title}`));
+console.log("Removed 2:", notes.remove(2), "· tags left over:", db.prepare("SELECT COUNT(*) AS n FROM note_tags WHERE note_id = 2").get().n);
+console.log("Remove 99:", notes.remove(99));
+console.log("Schema version:", db.prepare("PRAGMA user_version").get().user_version);
+```
+
+</Node>
+
+The repository takes `now` as a parameter instead of calling `new Date()` itself. That's **dependency injection** in its simplest form: the code asks for what it needs instead of reaching out for it, so the lab (and later the tests) can hand it a fake clock and get the same output on every run.
+
+## Step 2: validation, routes and errors
+
+Next, the HTTP layers. Three rules keep an API pleasant to use and safe to run:
+
+1. **Validate everything clients send**, and report *all* the problems at once, with a `422`. Unknown fields are an error too: they're usually a typo (`titel`) that would otherwise vanish silently.
+2. **Throw, don't answer, from deep inside.** Routes and validators throw an `HttpError` with a status and a code, and one error-handling middleware at the end turns every error into the standard JSON shape. Express 5 (and the labs' mini-Express) catches errors thrown in async handlers too.
+3. **Never send the details of an unexpected error.** A `500` gets a plain message; the real error, which may contain file paths or SQL, only goes to the log.
+
+`createApp()` builds the app but doesn't call `listen()`. Only `server.js` opens a port. That's what lets tests start the same app on a test database.
+
+<Node title="Step 2: the HTTP layers, exercised with fetch">
+
+```js
+import express from "./lib/mini-express.js";
+import { DatabaseSync } from "node:sqlite";
+// ---------- db.js: open the database and bring its tables up to date ----------
+const MIGRATIONS = [
+  `CREATE TABLE notes (
+     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+     title      TEXT NOT NULL,
+     body       TEXT NOT NULL DEFAULT '',
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE note_tags (
+     note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+     tag     TEXT NOT NULL,
+     PRIMARY KEY (note_id, tag)
+   )`,
+  `ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,   // added later: a new migration, never an edit
+];
+
+function openDb(file = ":memory:", log = console.log) {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA foreign_keys = ON");
+  const done = db.prepare("PRAGMA user_version").get().user_version;   // how many migrations ran before
+  for (let v = done; v < MIGRATIONS.length; v++) {
+    db.exec("BEGIN");
+    try {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec("COMMIT");
+      log(`migration ${v + 1} applied`);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  return db;
+}
+
+// ---------- notes-repo.js: every SQL statement for notes, and nothing else ----------
+function notesRepo(db, now = () => new Date().toISOString()) {
+  const byId = db.prepare("SELECT * FROM notes WHERE id = ?");
+  const tagsOf = db.prepare("SELECT tag FROM note_tags WHERE note_id = ? ORDER BY tag");
+  const clearTags = db.prepare("DELETE FROM note_tags WHERE note_id = ?");
+  const addTag = db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
+
+  const toNote = (row) => row && {
+    id: row.id, title: row.title, body: row.body, pinned: row.pinned === 1,
+    tags: tagsOf.all(row.id).map((r) => r.tag), createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+  const setTags = (id, tags) => { clearTags.run(id); for (const t of new Set(tags)) addTag.run(id, t); };
+  const transaction = (fn) => {
+    db.exec("BEGIN");
+    try { const result = fn(); db.exec("COMMIT"); return result; }
+    catch (err) { db.exec("ROLLBACK"); throw err; }
+  };
+  const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => "\\" + c);   // so "50%" means the text "50%"
+
+  const repo = {
+    get: (id) => toNote(byId.get(id)),
+    list({ search = "", tag = "" } = {}) {
+      const where = [], args = [];
+      if (search) {
+        where.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')");
+        args.push(`%${escapeLike(search)}%`, `%${escapeLike(search)}%`);
+      }
+      if (tag) { where.push("id IN (SELECT note_id FROM note_tags WHERE tag = ?)"); args.push(tag); }
+      const sql = `SELECT * FROM notes ${where.length ? "WHERE " + where.join(" AND ") : ""}
+                   ORDER BY pinned DESC, updated_at DESC, id DESC`;
+      return db.prepare(sql).all(...args).map(toNote);
+    },
+    create({ title, body = "", tags = [], pinned = false }) {
+      return transaction(() => {
+        const t = now();
+        const { lastInsertRowid } = db.prepare(
+          "INSERT INTO notes (title, body, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(title, body, pinned ? 1 : 0, t, t);
+        setTags(Number(lastInsertRowid), tags);
+        return repo.get(Number(lastInsertRowid));
+      });
+    },
+    update(id, changes) {
+      return transaction(() => {
+        const old = repo.get(id);
+        if (!old) return null;
+        const next = { ...old, ...changes };
+        db.prepare("UPDATE notes SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?")
+          .run(next.title, next.body, next.pinned ? 1 : 0, now(), id);
+        if (changes.tags) setTags(id, changes.tags);
+        return repo.get(id);
+      });
+    },
+    remove: (id) => db.prepare("DELETE FROM notes WHERE id = ?").run(id).changes > 0,
+  };
+  return repo;
+}
+
+// ---------- errors.js: one error type that knows its HTTP status ----------
+class HttpError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    Object.assign(this, { status, code, details });
+  }
+}
+
+// ---------- validate.js: check the shape of what clients send ----------
+const FIELDS = ["title", "body", "tags", "pinned"];
+function validateNote(input, { partial = false } = {}) {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new HttpError(400, "bad_request", "Send a JSON object");
+  }
+  const errors = [], note = {};
+  if (!partial || "title" in input) {
+    const t = typeof input.title === "string" ? input.title.trim() : "";
+    if (!t) errors.push("title: required text");
+    else if (t.length > 120) errors.push("title: at most 120 characters");
+    else note.title = t;
+  }
+  if ("body" in input) {
+    if (typeof input.body !== "string") errors.push("body: must be text");
+    else if (input.body.length > 10_000) errors.push("body: at most 10000 characters");
+    else note.body = input.body;
+  }
+  if ("tags" in input) {
+    const ok = Array.isArray(input.tags) && input.tags.length <= 5 && input.tags.every((t) => typeof t === "string" && /^[a-z0-9-]{1,20}$/.test(t));
+    if (!ok) errors.push("tags: up to 5 lowercase words");
+    else note.tags = input.tags;
+  }
+  if ("pinned" in input) {
+    if (typeof input.pinned !== "boolean") errors.push("pinned: must be true or false");
+    else note.pinned = input.pinned;
+  }
+  const unknown = Object.keys(input).filter((k) => !FIELDS.includes(k));
+  if (unknown.length) errors.push(`unknown fields: ${unknown.join(", ")}`);
+  if (errors.length) throw new HttpError(422, "invalid", "The note isn't valid", errors);
+  return note;
+}
+
+// ---------- routes.js: HTTP in, repository calls out ----------
+function notesRouter(repo) {
+  const router = express.Router();
+  const find = (id) => {
+    const note = /^\d+$/.test(id) ? repo.get(Number(id)) : null;
+    if (!note) throw new HttpError(404, "not_found", `No note with id ${id}`);
+    return note;
+  };
+  router.get("/", (req, res) => res.json(repo.list({ search: req.query.search ?? "", tag: req.query.tag ?? "" })));
+  router.get("/:id", (req, res) => res.json(find(req.params.id)));
+  router.post("/", (req, res) => {
+    const note = repo.create(validateNote(req.body));
+    res.setHeader("Location", `/api/notes/${note.id}`);
+    res.status(201).json(note);
+  });
+  router.patch("/:id", (req, res) => {
+    find(req.params.id);
+    res.json(repo.update(Number(req.params.id), validateNote(req.body, { partial: true })));
+  });
+  router.delete("/:id", (req, res) => {
+    find(req.params.id);
+    repo.remove(Number(req.params.id));
+    res.status(204).end();
+  });
+  return router;
+}
+
+// ---------- app.js: wire the layers together; no listening here ----------
+function createApp({ repo, log = console.log }) {
+  const app = express();
+  app.use((req, res, next) => {                          // one log line per request
+    const start = performance.now();
+    res.on("finish", () => log(`${req.method} ${req.originalUrl} → ${res.statusCode} (${Math.round(performance.now() - start)} ms)`));
+    next();
+  });
+  app.use(express.json());
+  app.get("/health", (req, res) => res.json({ ok: true }));
+  app.use("/api/notes", notesRouter(repo));
+  app.use((req, res) => res.status(404).json({ error: { code: "not_found", message: `No route for ${req.method} ${req.path}` } }));
+  app.use((err, req, res, next) => {                     // every error ends up here
+    const status = err.status ?? 500;
+    if (status >= 500) log("UNEXPECTED", err);           // log the details, but never send them
+    res.status(status).json({
+      error: {
+        code: err.code ?? (status === 400 ? "bad_request" : status === 413 ? "too_large" : "internal"),
+        message: status >= 500 ? "Something went wrong on our side" : err.message,
+        ...(err.details && { details: err.details }),
+      },
+    });
+  });
+  return app;
+}
+// ---------- server.js: the only file that opens a port ----------
+let clock = Date.parse("2026-01-05T09:00:00Z");
+const repo = notesRepo(openDb(), () => new Date((clock += 60_000)).toISOString());
+const app = createApp({ repo, log: (...a) => console.log("  log:", ...a) });
+const server = app.listen(3000);
+
+async function call(method, path, body, headers = {}) {
+  const res = await fetch("http://localhost:3000" + path, {
+    method, headers: body === undefined ? headers : { "Content-Type": "application/json", ...headers },
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  console.log(method, path, res.status, res.headers.get("location") ?? "", text.length > 140 ? text.slice(0, 140) + "…" : text);
+}
+
+await call("POST", "/api/notes", { title: "  Shopping ", body: "Rice, lentils", tags: ["home"] });
+await call("POST", "/api/notes", { title: "Talk ideas", tags: ["work"] });
+await call("GET", "/api/notes?tag=home");
+await call("PATCH", "/api/notes/1", { pinned: true });
+await call("POST", "/api/notes", { title: "", tags: ["Not OK"], colour: "red" });
+await call("POST", "/api/notes", "{ this is not json");
+await call("POST", "/api/notes", "[]");
+await call("GET", "/api/notes/99");
+await call("GET", "/api/notes/abc");
+await call("DELETE", "/api/notes/2");
+await call("GET", "/api/nothing-here");
+server.close();
+```
+
+</Node>
+
+Look at the log lines: one per request, written when the response *finishes* (`res.on("finish")`), so they include the final status and the time it took. In production you'd write them as JSON with a library such as **pino**, add a request id, and send them to your host's log viewer.
+
+## Step 3: a test for every route
+
+Clicking through an API by hand after every change doesn't scale. **Automated tests** do it in a second. Node has a test runner built in, `node:test`, with `describe` and `it` to organise tests, hooks such as `beforeEach`, and `node:assert/strict` to check results. Put tests in files named `*.test.js` and run them all with:
+
+```bash
+node --test                 # finds and runs every *.test.js file
+node --test --watch         # runs them again whenever you save
+node --test --experimental-test-coverage   # shows which lines no test ran
+```
+
+These are **integration tests**: they start the real app on a real (in-memory) database and talk to it over HTTP, exactly like a client. Each test starts from an empty database (`beforeEach` deletes every row and resets the clock), so tests never depend on each other or on the order they run in. Good test names read like the specification: "answers 404 for an id that doesn't exist".
+
+<Node title="Build: the whole API and its test suite" noreal>
+
+```js
+import express from "./lib/mini-express.js";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+
+// ---------- db.js: open the database and bring its tables up to date ----------
+const MIGRATIONS = [
+  `CREATE TABLE notes (
+     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+     title      TEXT NOT NULL,
+     body       TEXT NOT NULL DEFAULT '',
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE note_tags (
+     note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+     tag     TEXT NOT NULL,
+     PRIMARY KEY (note_id, tag)
+   )`,
+  `ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,   // added later: a new migration, never an edit
+];
+
+function openDb(file = ":memory:", log = console.log) {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA foreign_keys = ON");
+  const done = db.prepare("PRAGMA user_version").get().user_version;   // how many migrations ran before
+  for (let v = done; v < MIGRATIONS.length; v++) {
+    db.exec("BEGIN");
+    try {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec("COMMIT");
+      log(`migration ${v + 1} applied`);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  return db;
+}
+
+// ---------- notes-repo.js: every SQL statement for notes, and nothing else ----------
+function notesRepo(db, now = () => new Date().toISOString()) {
+  const byId = db.prepare("SELECT * FROM notes WHERE id = ?");
+  const tagsOf = db.prepare("SELECT tag FROM note_tags WHERE note_id = ? ORDER BY tag");
+  const clearTags = db.prepare("DELETE FROM note_tags WHERE note_id = ?");
+  const addTag = db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
+
+  const toNote = (row) => row && {
+    id: row.id, title: row.title, body: row.body, pinned: row.pinned === 1,
+    tags: tagsOf.all(row.id).map((r) => r.tag), createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+  const setTags = (id, tags) => { clearTags.run(id); for (const t of new Set(tags)) addTag.run(id, t); };
+  const transaction = (fn) => {
+    db.exec("BEGIN");
+    try { const result = fn(); db.exec("COMMIT"); return result; }
+    catch (err) { db.exec("ROLLBACK"); throw err; }
+  };
+  const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => "\\" + c);   // so "50%" means the text "50%"
+
+  const repo = {
+    get: (id) => toNote(byId.get(id)),
+    list({ search = "", tag = "" } = {}) {
+      const where = [], args = [];
+      if (search) {
+        where.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')");
+        args.push(`%${escapeLike(search)}%`, `%${escapeLike(search)}%`);
+      }
+      if (tag) { where.push("id IN (SELECT note_id FROM note_tags WHERE tag = ?)"); args.push(tag); }
+      const sql = `SELECT * FROM notes ${where.length ? "WHERE " + where.join(" AND ") : ""}
+                   ORDER BY pinned DESC, updated_at DESC, id DESC`;
+      return db.prepare(sql).all(...args).map(toNote);
+    },
+    create({ title, body = "", tags = [], pinned = false }) {
+      return transaction(() => {
+        const t = now();
+        const { lastInsertRowid } = db.prepare(
+          "INSERT INTO notes (title, body, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(title, body, pinned ? 1 : 0, t, t);
+        setTags(Number(lastInsertRowid), tags);
+        return repo.get(Number(lastInsertRowid));
+      });
+    },
+    update(id, changes) {
+      return transaction(() => {
+        const old = repo.get(id);
+        if (!old) return null;
+        const next = { ...old, ...changes };
+        db.prepare("UPDATE notes SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?")
+          .run(next.title, next.body, next.pinned ? 1 : 0, now(), id);
+        if (changes.tags) setTags(id, changes.tags);
+        return repo.get(id);
+      });
+    },
+    remove: (id) => db.prepare("DELETE FROM notes WHERE id = ?").run(id).changes > 0,
+  };
+  return repo;
+}
+
+// ---------- errors.js: one error type that knows its HTTP status ----------
+class HttpError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    Object.assign(this, { status, code, details });
+  }
+}
+
+// ---------- validate.js: check the shape of what clients send ----------
+const FIELDS = ["title", "body", "tags", "pinned"];
+function validateNote(input, { partial = false } = {}) {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new HttpError(400, "bad_request", "Send a JSON object");
+  }
+  const errors = [], note = {};
+  if (!partial || "title" in input) {
+    const t = typeof input.title === "string" ? input.title.trim() : "";
+    if (!t) errors.push("title: required text");
+    else if (t.length > 120) errors.push("title: at most 120 characters");
+    else note.title = t;
+  }
+  if ("body" in input) {
+    if (typeof input.body !== "string") errors.push("body: must be text");
+    else if (input.body.length > 10_000) errors.push("body: at most 10000 characters");
+    else note.body = input.body;
+  }
+  if ("tags" in input) {
+    const ok = Array.isArray(input.tags) && input.tags.length <= 5 && input.tags.every((t) => typeof t === "string" && /^[a-z0-9-]{1,20}$/.test(t));
+    if (!ok) errors.push("tags: up to 5 lowercase words");
+    else note.tags = input.tags;
+  }
+  if ("pinned" in input) {
+    if (typeof input.pinned !== "boolean") errors.push("pinned: must be true or false");
+    else note.pinned = input.pinned;
+  }
+  const unknown = Object.keys(input).filter((k) => !FIELDS.includes(k));
+  if (unknown.length) errors.push(`unknown fields: ${unknown.join(", ")}`);
+  if (errors.length) throw new HttpError(422, "invalid", "The note isn't valid", errors);
+  return note;
+}
+
+// ---------- routes.js: HTTP in, repository calls out ----------
+function notesRouter(repo) {
+  const router = express.Router();
+  const find = (id) => {
+    const note = /^\d+$/.test(id) ? repo.get(Number(id)) : null;
+    if (!note) throw new HttpError(404, "not_found", `No note with id ${id}`);
+    return note;
+  };
+  router.get("/", (req, res) => res.json(repo.list({ search: req.query.search ?? "", tag: req.query.tag ?? "" })));
+  router.get("/:id", (req, res) => res.json(find(req.params.id)));
+  router.post("/", (req, res) => {
+    const note = repo.create(validateNote(req.body));
+    res.setHeader("Location", `/api/notes/${note.id}`);
+    res.status(201).json(note);
+  });
+  router.patch("/:id", (req, res) => {
+    find(req.params.id);
+    res.json(repo.update(Number(req.params.id), validateNote(req.body, { partial: true })));
+  });
+  router.delete("/:id", (req, res) => {
+    find(req.params.id);
+    repo.remove(Number(req.params.id));
+    res.status(204).end();
+  });
+  return router;
+}
+
+// ---------- app.js: wire the layers together; no listening here ----------
+function createApp({ repo, log = console.log }) {
+  const app = express();
+  app.use((req, res, next) => {                          // one log line per request
+    const start = performance.now();
+    res.on("finish", () => log(`${req.method} ${req.originalUrl} → ${res.statusCode} (${Math.round(performance.now() - start)} ms)`));
+    next();
+  });
+  app.use(express.json());
+  app.get("/health", (req, res) => res.json({ ok: true }));
+  app.use("/api/notes", notesRouter(repo));
+  app.use((req, res) => res.status(404).json({ error: { code: "not_found", message: `No route for ${req.method} ${req.path}` } }));
+  app.use((err, req, res, next) => {                     // every error ends up here
+    const status = err.status ?? 500;
+    if (status >= 500) log("UNEXPECTED", err);           // log the details, but never send them
+    res.status(status).json({
+      error: {
+        code: err.code ?? (status === 400 ? "bad_request" : status === 413 ? "too_large" : "internal"),
+        message: status >= 500 ? "Something went wrong on our side" : err.message,
+        ...(err.details && { details: err.details }),
+      },
+    });
+  });
+  return app;
+}
+
+// ---------- notes.test.js: run with `node --test` ----------
+const db = openDb(":memory:", () => {});
+let clock;
+const repo = notesRepo(db, () => new Date((clock += 60_000)).toISOString());
+const logs = [];
+let server;
+
+async function api(method, path, body) {
+  const res = await fetch("http://localhost:3000" + path, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, location: res.headers.get("location"), body: text ? JSON.parse(text) : null };
+}
+const titles = (r) => r.body.map((n) => n.title);
+
+before(() => { server = createApp({ repo, log: (line) => logs.push(line) }).listen(3000); });
+after(() => server.close());
+beforeEach(() => {                                   // every test starts from an empty database
+  db.exec("DELETE FROM note_tags; DELETE FROM notes; DELETE FROM sqlite_sequence");
+  clock = Date.parse("2026-01-05T09:00:00Z");
+  logs.length = 0;
+});
+
+describe("POST /api/notes", () => {
+  it("creates a note and answers 201 with its address", async () => {
+    const r = await api("POST", "/api/notes", { title: "Shopping", body: "Rice", tags: ["home"] });
+    assert.equal(r.status, 201);
+    assert.equal(r.location, "/api/notes/1");
+    assert.deepEqual(r.body, { id: 1, title: "Shopping", body: "Rice", pinned: false, tags: ["home"],
+      createdAt: "2026-01-05T09:01:00.000Z", updatedAt: "2026-01-05T09:01:00.000Z" });
+  });
+  it("trims the title and drops repeated tags", async () => {
+    const r = await api("POST", "/api/notes", { title: "  Trip  ", tags: ["travel", "home", "travel"] });
+    assert.equal(r.body.title, "Trip");
+    assert.deepEqual(r.body.tags, ["home", "travel"]);
+  });
+  it("answers 422 with every problem when the note is invalid", async () => {
+    const r = await api("POST", "/api/notes", { title: " ", pinned: "yes", colour: "red" });
+    assert.equal(r.status, 422);
+    assert.deepEqual(r.body.error.details, ["title: required text", "pinned: must be true or false", "unknown fields: colour"]);
+  });
+  it("answers 400 when the body isn't JSON", async () => {
+    const r = await api("POST", "/api/notes", "{ not json");
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error.code, "bad_request");
+  });
+});
+
+describe("GET /api/notes", () => {
+  beforeEach(async () => {
+    await api("POST", "/api/notes", { title: "Shopping", body: "50% off tea", tags: ["home"] });
+    await api("POST", "/api/notes", { title: "Talk ideas", tags: ["work"] });
+    await api("POST", "/api/notes", { title: "Trip plan", body: "Book 50 seats", tags: ["home", "travel"] });
+  });
+  it("lists pinned notes first, then the most recently changed", async () => {
+    await api("PATCH", "/api/notes/2", { pinned: true });
+    assert.deepEqual(titles(await api("GET", "/api/notes")), ["Talk ideas", "Trip plan", "Shopping"]);
+  });
+  it("filters by tag", async () => {
+    assert.deepEqual(titles(await api("GET", "/api/notes?tag=home")), ["Trip plan", "Shopping"]);
+  });
+  it("searches title and body, reading % as a plain character", async () => {
+    assert.deepEqual(titles(await api("GET", "/api/notes?search=50%25")), ["Shopping"]);
+  });
+});
+
+describe("one note", () => {
+  it("answers 404 for an id that doesn't exist or isn't a number", async () => {
+    assert.equal((await api("GET", "/api/notes/7")).status, 404);
+    assert.equal((await api("GET", "/api/notes/seven")).status, 404);
+  });
+  it("PATCH changes only the fields it sends", async () => {
+    await api("POST", "/api/notes", { title: "Draft", body: "Keep me", tags: ["a"] });
+    const r = await api("PATCH", "/api/notes/1", { title: "Final" });
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.body.title, r.body.body, r.body.tags], ["Final", "Keep me", ["a"]]);
+    assert.notEqual(r.body.updatedAt, r.body.createdAt);
+  });
+  it("DELETE removes the note and its tags", async () => {
+    await api("POST", "/api/notes", { title: "Old", tags: ["x", "y"] });
+    assert.equal((await api("DELETE", "/api/notes/1")).status, 204);
+    assert.equal((await api("GET", "/api/notes/1")).status, 404);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM note_tags").get().n, 0);
+  });
+});
+
+describe("the app around the routes", () => {
+  it("logs one line per request", async () => {
+    await api("GET", "/health");
+    await api("GET", "/api/notes/3");
+    assert.deepEqual(logs.map((l) => l.replace(/\(\d+ ms\)/, "(… ms)")), ["GET /health → 200 (… ms)", "GET /api/notes/3 → 404 (… ms)"]);
+  });
+  it("never sends the details of an unexpected error", async () => {
+    const broken = { list() { throw new Error("database file is locked: /var/data/notes.db"); } };
+    const other = createApp({ repo: broken, log: () => {} }).listen(3001);
+    const res = await fetch("http://localhost:3001/api/notes");
+    const body = await res.json();
+    other.close();
+    assert.equal(res.status, 500);
+    assert.deepEqual(body, { error: { code: "internal", message: "Something went wrong on our side" } });
+  });
+});
+```
+
+</Node>
+
+Break something to see a test fail: change `201` to `200` in the POST route, or remove the `escapeLike` call, and run again. A failing test says exactly which promise the code stopped keeping. Some habits that make suites like this one stay useful:
+
+- **Test behaviour, not code.** These tests only use HTTP, so you can rewrite the repository (or swap SQLite for PostgreSQL) and they still tell you whether the API works.
+- **One reason to fail per test**, and a name that says what's expected.
+- **Test the unhappy paths**: bad input, missing records, unexpected errors. That's where real bugs live.
+- **Run them in CI** (station P6) on every push, so nobody merges a broken API.
+
+<Callout kind="deep" title="The same in other tools">
+**Vitest** and **Jest** run the same kind of tests with more features (snapshots, mocks, a watch UI), and **Supertest** calls an Express app without opening a port at all. For PostgreSQL, **Testcontainers** starts a real database in Docker for each test run. In TypeScript projects, **Zod** or **Valibot** replace the hand-written validator and give you types for free.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Add paging to `GET /api/notes`. `limit` (default 20) must be a whole number from 1 to 100 and `offset` (default 0) a whole number from 0 up; anything else answers `400` with `&#123; &quot;error&quot;: &#123; &quot;code&quot;: &quot;bad_request&quot;, &quot;message&quot;: &quot;limit must be a whole number from 1 to 100&quot; &#125; &#125;` (or the same for `offset`, saying `offset must be a whole number from 0`). A good answer is `&#123; items, total, limit, offset &#125;`, where `total` counts every note." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const notes = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, title: `Note ${i + 1}` }));
+const app = express();
+```
+
+```js
+app.get("/api/notes", (req, res) => {
+  res.json(notes);                         // every note, however many there are
+});
+const server = app.listen(3000);
+```
+
+```js
+function whole(value, fallback, min, max, name, range) {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || n < min || n > max) {
+    throw Object.assign(new Error(`${name} must be a whole number ${range}`), { status: 400 });
+  }
+  return n;
+}
+app.get("/api/notes", (req, res) => {
+  const limit = whole(req.query.limit, 20, 1, 100, "limit", "from 1 to 100");
+  const offset = whole(req.query.offset, 0, 0, Infinity, "offset", "from 0");
+  res.json({ items: notes.slice(offset, offset + limit), total: notes.length, limit, offset });
+});
+app.use((err, req, res, next) => res.status(err.status ?? 500).json({ error: { code: "bad_request", message: err.message } }));
+const server = app.listen(3000);
+```
+
+```js
+const get = async (q) => {
+  const r = await fetch("http://localhost:3000/api/notes" + q);
+  const b = await r.json();
+  return r.status === 200 ? `${r.status} ${b.items.map((n) => n.id).join(",")} of ${b.total} (limit ${b.limit}, offset ${b.offset})` : `${r.status} ${JSON.stringify(b)}`;
+};
+const out = [];
+for (const q of ["?limit=3", "?limit=5&offset=40", "?offset=44", "", "?limit=0", "?limit=101", "?limit=2.5", "?offset=-1", "?limit=abc"]) out.push(await get(q));
+server.close();
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Stop two people from overwriting each other's edits. Every note has a `version`. `GET` sends it as an `ETag` header (the number in double quotes, like `&quot;3&quot;`). `PATCH` must send `If-Match` with that ETag: without the header answer `428`; with a different version answer `412` and the note as it is now; if it matches, apply the changes, add 1 to `version`, and answer `200` with the note and its new `ETag`." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const notes = new Map([[1, { id: 1, title: "Shopping", body: "Rice", version: 1 }]]);
+const app = express();
+app.use(express.json());
+```
+
+```js
+app.get("/api/notes/:id", (req, res) => {
+  res.json(notes.get(Number(req.params.id)));
+});
+app.patch("/api/notes/:id", (req, res) => {
+  const note = notes.get(Number(req.params.id));
+  Object.assign(note, req.body);           // the last writer silently wins
+  res.json(note);
+});
+const server = app.listen(3000);
+```
+
+```js
+const etag = (note) => `"${note.version}"`;
+app.get("/api/notes/:id", (req, res) => {
+  const note = notes.get(Number(req.params.id));
+  res.setHeader("ETag", etag(note));
+  res.json(note);
+});
+app.patch("/api/notes/:id", (req, res) => {
+  const note = notes.get(Number(req.params.id));
+  const ifMatch = req.headers["if-match"];
+  if (!ifMatch) return res.status(428).json({ error: { code: "precondition_required", message: "Send If-Match with the note's ETag" } });
+  if (ifMatch !== etag(note)) {
+    res.setHeader("ETag", etag(note));
+    return res.status(412).json(note);
+  }
+  const { title, body } = req.body;
+  Object.assign(note, title === undefined ? {} : { title }, body === undefined ? {} : { body });
+  note.version++;
+  res.setHeader("ETag", etag(note));
+  res.json(note);
+});
+const server = app.listen(3000);
+```
+
+```js
+const url = "http://localhost:3000/api/notes/1";
+const patch = async (body, tag) => {
+  const r = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json", ...(tag && { "If-Match": tag }) }, body: JSON.stringify(body) });
+  const b = await r.json();
+  return `${r.status} ${r.headers.get("etag") ?? "-"} ${b.title ?? ""} v${b.version ?? "?"}`;
+};
+const first = await fetch(url);
+const tag = first.headers.get("etag");
+const out = [tag];
+out.push(await patch({ title: "Groceries" }, tag));        // Ana saves first
+out.push(await patch({ title: "Food shop" }, tag));        // Ben still has the old ETag
+out.push(await patch({ title: "No header" }));
+out.push(await patch({ body: "Rice and tea" }, '"2"'));    // Ben reloads, then saves
+server.close();
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a tiny schema validator, the core idea of libraries like Zod. `check(schema, input)` returns `&#123; value, errors &#125;`. Each schema field has a `type` (`&quot;string&quot;`, `&quot;number&quot;`, `&quot;boolean&quot;` or `&quot;array&quot;`), and may have `required: true`, `max` (most characters for strings, most items for arrays, largest value for numbers) and `trim: true` (strings only). Missing fields that aren't required are left out of `value`. Errors read `&quot;title: required&quot;`, `&quot;title: must be a string&quot;` and `&quot;title: at most 5&quot;`, in schema order, and fields not in the schema give `&quot;extra: not allowed&quot;` after them. Check `required` after trimming.">
+
+```js
+function check(schema, input) {
+  return { value: input, errors: [] };      // trusts everything
+}
+
+const noteSchema = {
+  title: { type: "string", required: true, trim: true, max: 120 },
+  tags: { type: "array", max: 5 },
+  stars: { type: "number", max: 5 },
+  pinned: { type: "boolean" },
+};
+console.log(check(noteSchema, { title: "  Trip ", tags: ["a"], pinned: false }));
+```
+
+```js
+function check(schema, input) {
+  const value = {}, errors = [];
+  for (const [name, rule] of Object.entries(schema)) {
+    let v = input[name];
+    if (rule.trim && typeof v === "string") v = v.trim();
+    if (v === undefined || v === "") {
+      if (rule.required) errors.push(`${name}: required`);
+      continue;
+    }
+    const ok = rule.type === "array" ? Array.isArray(v) : typeof v === rule.type;
+    if (!ok) { errors.push(`${name}: must be ${rule.type === "array" ? "an" : "a"} ${rule.type}`); continue; }
+    const size = rule.type === "number" ? v : rule.type === "boolean" ? 0 : v.length;
+    if (rule.max !== undefined && size > rule.max) { errors.push(`${name}: at most ${rule.max}`); continue; }
+    value[name] = v;
+  }
+  for (const name of Object.keys(input)) if (!(name in schema)) errors.push(`${name}: not allowed`);
+  return { value, errors };
+}
+
+const noteSchema = {
+  title: { type: "string", required: true, trim: true, max: 120 },
+  tags: { type: "array", max: 5 },
+  stars: { type: "number", max: 5 },
+  pinned: { type: "boolean" },
+};
+console.log(check(noteSchema, { title: "  Trip ", tags: ["a"], pinned: false }));
+```
+
+```js
+const s = { title: { type: "string", required: true, trim: true, max: 5 }, tags: { type: "array", max: 2 }, stars: { type: "number", max: 5 }, pinned: { type: "boolean" } };
+return [
+  check(s, { title: " Hi ", tags: ["a"], stars: 3, pinned: true }),
+  check(s, { title: "   " }),
+  check(s, { title: "Too long", tags: ["a", "b", "c"], stars: 9 }),
+  check(s, { title: 7, tags: "a", pinned: "yes", colour: "red" }),
+  check(s, { title: "Ok", stars: 0 }),
+];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why does only server.js call listen()?", ["Ports are expensive", "So tests can build the same app with createApp() on a test database", "listen() must be in its own file", "To make the app faster"], 1, "Building and running are separate steps."],
+  ["A migration from last month needs a new column. What do you do?", ["Edit the old migration", "Add a new migration that alters the table", "Delete the database", "Change user_version by hand"], 1, "Databases that already ran the old one would never see an edit."],
+  ["The search box should find the text 50%. Why escape % before using LIKE?", ["SQLite can't store %", "In a LIKE pattern % means any text, so 50% would also match 50 seats", "To stop SQL injection", "It's faster"], 1, "Placeholders stop injection; escaping makes % literal."],
+  ["What should a 500 response tell the client?", ["The stack trace", "The SQL that failed", "Only that something went wrong; the details go to the log", "Nothing at all, with no body"], 2, "Error details can reveal paths, queries and secrets."],
+  ["Why does each test start from an empty database?", ["It's faster", "So no test depends on what another test left behind, in any order", "node:test requires it", "To save memory"], 1, "Independent tests fail for one reason only."],
+]} />
+
+## Exercises
+
+### 1. Split it into real files and deploy it
+Turn the build lab into a project with `src/db.js`, `src/notes-repo.js`, `src/validate.js`, `src/routes.js`, `src/app.js`, `src/server.js` and `test/notes.test.js`, using real Express. Read the port and database file from environment variables, add a GitHub Actions workflow that runs `node --test`, and deploy it (station N10).
+
+### 2. Users and sign-in
+Add a `users` table and the sign-in from station N7, and give every note an owner: each user sees and changes only their own notes. Write tests for "another user's note answers 404" before writing the code.
+
+### 3. Move to PostgreSQL
+Rewrite only the repository and `db.js` for PostgreSQL with the `pg` package (or Drizzle), keep the routes and validation as they are, and run the same test suite against a PostgreSQL database. How many tests had to change?

@@ -1,0 +1,994 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a full-stack notes app"
+track: x
+module: x5
+meta: "about 120 minutes · one origin or two · sign-up, sign-in and session cookies on the API · notes that belong to a user · an API client · auth state in context · loading and error states · optimistic updates with a precise undo · a development proxy · building and deploying both halves · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The fifth project joins two halves you already have: the notes API from Y4 and a React front end in the style of the Silver line. Users sign in, see only their own notes, and every change appears on screen at once, even on a slow network, with a clean undo when the server says no. Then you put the whole thing online."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Node from '../../components/Node.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x5-fullstack" wide caption="In production one Node server does both jobs: it sends the built React files and answers /api requests. Because the page and the API share one origin, the browser sends the session cookie with every fetch, and no CORS setup is needed." />
+
+## One origin or two?
+
+The first decision in a full-stack app is where each half lives, because it decides how sign-in works.
+
+| | One origin | Two origins |
+|---|---|---|
+| Where | the Express server also sends the built front end | front end on a static host (Pages, Netlify), API on another domain |
+| Sign-in | an `HttpOnly` session cookie, sent automatically | usually a token in the `Authorization` header, because browsers block or limit cookies sent to another site |
+| CORS | not needed | the API must allow the front end's origin (station N7) |
+| Deploys | one | two, kept in step |
+
+This project uses **one origin**. It's simpler, and a session cookie that JavaScript can't read is safer than a token that an XSS bug could steal. During development you still run two servers (Vite for the front end, Node for the API), and Vite's **proxy** makes them look like one origin, as you'll see.
+
+The project's folders:
+
+```
+notes-app/
+  server/          ← Y4's API, plus users and sessions (step 1)
+    src/ … test/ …
+  web/             ← the React app, made with npm create vite@latest web -- --template react
+    src/api.js  src/auth.jsx  src/Notes.jsx  src/App.jsx
+  package.json     ← scripts that build web/ and start server/
+```
+
+## Step 1: users, sessions and ownership on the API
+
+The API needs to know who is asking. Station N7 showed the pieces; here they join the notes API:
+
+- **Passwords** are stored as a salted `scrypt` hash, never as text, and compared with `timingSafeEqual`.
+- **Sessions** live in a table: a long random id, the user, and when it expires. The id goes to the browser in a cookie marked `HttpOnly` (JavaScript can't read it), `Secure` (HTTPS only) and `SameSite=Lax` (other sites can't make requests with it).
+- A `loadUser` middleware reads the cookie on every request, and `requireUser` answers `401` on routes that need someone signed in.
+- **Every notes query includes `owner_id`.** Asking for someone else's note gives `404`, not `403`, so the API doesn't even confirm that the note exists.
+
+<Node title="Step 1: sign-in and notes that belong to a user">
+
+```js
+import express from "./lib/mini-express.js";
+import { DatabaseSync } from "node:sqlite";
+import { scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
+
+// ---------- db.js: Y4's notes, now with owners, plus users and sessions ----------
+const db = new DatabaseSync(":memory:");
+db.exec(`
+  CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password TEXT NOT NULL);
+  CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
+  CREATE TABLE notes (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+`);
+
+// ---------- auth.js: passwords, sessions and cookies ----------
+const WEEK = 7 * 24 * 3600 * 1000;
+const hashPassword = (pw, salt = randomBytes(16)) => `${salt.toString("hex")}:${scryptSync(pw, salt, 32).toString("hex")}`;
+function passwordMatches(pw, stored) {
+  const [salt, hash] = stored.split(":").map((h) => Buffer.from(h, "hex"));
+  return timingSafeEqual(scryptSync(pw, salt, hash.length), hash);
+}
+const parseCookies = (header = "") =>
+  Object.fromEntries(header.split(";").map((p) => p.trim().split("=")).filter(([k]) => k).map(([k, ...v]) => [k, decodeURIComponent(v.join("="))]));
+
+function startSession(res, userId) {
+  const id = randomBytes(32).toString("base64url");               // long and random: can't be guessed
+  db.prepare("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(id, userId, Date.now() + WEEK);
+  res.setHeader("Set-Cookie", `sid=${id}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${WEEK / 1000}`);
+}
+function loadUser(req, res, next) {                                 // runs on every request
+  const sid = parseCookies(req.headers.cookie).sid;
+  req.user = sid ? db.prepare(`SELECT users.id, users.email, users.name FROM sessions JOIN users ON users.id = sessions.user_id
+                               WHERE sessions.id = ? AND sessions.expires_at > ?`).get(sid, Date.now()) ?? null : null;
+  next();
+}
+function requireUser(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: { code: "signed_out", message: "Sign in first" } });
+  next();
+}
+
+// ---------- routes ----------
+const app = express();
+app.use(express.json());
+app.use(loadUser);
+
+app.post("/api/auth/signup", (req, res) => {
+  const { email = "", name = "", password = "" } = req.body;
+  if (!/^\S+@\S+\.\S+$/.test(email) || !name.trim() || password.length < 8) {
+    return res.status(422).json({ error: { code: "invalid", message: "Give an email, a name and a password of 8+ characters" } });
+  }
+  if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(email.toLowerCase())) {
+    return res.status(409).json({ error: { code: "taken", message: "That email already has an account" } });
+  }
+  const { lastInsertRowid } = db.prepare("INSERT INTO users (email, name, password) VALUES (?, ?, ?)").run(email.toLowerCase(), name.trim(), hashPassword(password));
+  startSession(res, Number(lastInsertRowid));
+  res.status(201).json({ id: Number(lastInsertRowid), email: email.toLowerCase(), name: name.trim() });
+});
+app.post("/api/auth/login", (req, res) => {
+  const user = db.prepare("SELECT * FROM users WHERE email = ?").get(String(req.body.email ?? "").toLowerCase());
+  if (!user || !passwordMatches(String(req.body.password ?? ""), user.password)) {
+    return res.status(401).json({ error: { code: "bad_credentials", message: "Wrong email or password" } });   // never say which
+  }
+  startSession(res, user.id);
+  res.json({ id: user.id, email: user.email, name: user.name });
+});
+app.post("/api/auth/logout", (req, res) => {
+  const sid = parseCookies(req.headers.cookie).sid;
+  if (sid) db.prepare("DELETE FROM sessions WHERE id = ?").run(sid);
+  res.setHeader("Set-Cookie", "sid=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  res.status(204).end();
+});
+app.get("/api/auth/me", requireUser, (req, res) => res.json(req.user));
+
+// Every notes query includes owner_id, so nobody can reach another user's notes.
+app.get("/api/notes", requireUser, (req, res) => {
+  res.json(db.prepare("SELECT id, title, body, pinned FROM notes WHERE owner_id = ? ORDER BY pinned DESC, id DESC").all(req.user.id));
+});
+app.post("/api/notes", requireUser, (req, res) => {
+  const title = String(req.body.title ?? "").trim();
+  if (!title) return res.status(422).json({ error: { code: "invalid", message: "The note isn't valid", details: ["title: required text"] } });
+  const { lastInsertRowid } = db.prepare("INSERT INTO notes (owner_id, title, body, updated_at) VALUES (?, ?, ?, ?)").run(req.user.id, title, String(req.body.body ?? ""), new Date().toISOString());
+  res.status(201).json({ id: Number(lastInsertRowid), title, body: String(req.body.body ?? ""), pinned: 0 });
+});
+app.delete("/api/notes/:id", requireUser, (req, res) => {
+  const { changes } = db.prepare("DELETE FROM notes WHERE id = ? AND owner_id = ?").run(Number(req.params.id), req.user.id);
+  if (!changes) return res.status(404).json({ error: { code: "not_found", message: "No such note" } });   // 404, not 403: don't confirm it exists
+  res.status(204).end();
+});
+const server = app.listen(3000);
+
+// ---------- a tiny client that keeps its cookie, like a browser does ----------
+function browser(name) {
+  let cookie = "";
+  return async (method, path, body) => {
+    const res = await fetch("http://localhost:3000" + path, {
+      method, headers: { ...(cookie && { Cookie: cookie }), ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body),
+    });
+    const set = res.headers.get("set-cookie");
+    if (set) cookie = set.split(";")[0].endsWith("=") ? "" : set.split(";")[0];
+    const text = await res.text();
+    console.log(`${name}: ${method} ${path} → ${res.status} ${text}`);
+  };
+}
+const ana = browser("Ana"), ben = browser("Ben");
+await ana("POST", "/api/auth/signup", { email: "Ana@example.com", name: "Ana", password: "correct horse" });
+await ana("POST", "/api/notes", { title: "Ana's secret plan" });
+await ben("GET", "/api/notes");
+await ben("POST", "/api/auth/signup", { email: "ben@example.com", name: "Ben", password: "short" });
+await ben("POST", "/api/auth/signup", { email: "ben@example.com", name: "Ben", password: "battery staple" });
+await ben("GET", "/api/notes");
+await ben("DELETE", "/api/notes/1");
+await ana("GET", "/api/notes");
+await ana("POST", "/api/auth/logout");
+await ana("GET", "/api/auth/me");
+await ana("POST", "/api/auth/login", { email: "ana@example.com", password: "wrong" });
+await ana("POST", "/api/auth/login", { email: "ana@example.com", password: "correct horse" });
+await ana("GET", "/api/auth/me");
+console.log("Stored password:", db.prepare("SELECT password FROM users WHERE id = 1").get().password.slice(0, 40) + "…");
+server.close();
+```
+
+</Node>
+
+Ben's `DELETE /api/notes/1` fails with `404` although note 1 exists: it belongs to Ana. Login failures say "Wrong email or password" without saying which, so nobody can find out which emails have accounts. The last line shows what the database really keeps: a salt and a hash, not the password.
+
+## Step 2: the front end's data layer
+
+On the React side, keep all the network code in one module, `api.js`. Components never call `fetch` themselves; they call `api.listNotes()` or `api.createNote(note)`. One `request()` function does the work every call needs:
+
+- sends and parses JSON, and sends cookies (`credentials: "same-origin"` is the default, written out here so you see it);
+- turns the API's error shape into an **`ApiError`** with `status`, `code`, `message` and `details`, so the UI can show "title: required text" right next to the form;
+- turns a network failure (offline, server down) into an `ApiError` with status `0`, so the UI has one kind of error to handle.
+
+The lab can't run the Node server, so it starts a **pretend server** in the page: a function that replaces `fetch` for addresses beginning with `/api/`, answers like Y4's API with a realistic delay, and can be told to fail. Testing tools such as **Mock Service Worker** use the same trick to test front ends without a back end.
+
+<Dom title="Step 2: an API client and a list that loads" mode="react" height="380">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+// ===== A pretend back end: Y4's notes API with Y5's sign-in, running in the page =====
+// It replaces fetch() for addresses that start with /api/, waits like a network, and can be
+// told to fail. In your real project, delete this and run the Node server instead.
+function startFakeServer({ signedIn = false } = {}) {
+  const users = [{ id: 1, email: "ana@example.com", name: "Ana", password: "correct horse" }];
+  let notes = [
+    { id: 1, owner: 1, title: "Welcome to your notes", body: "Pinned notes stay at the top.", pinned: true },
+    { id: 2, owner: 1, title: "Shopping", body: "Rice, lentils, tea", pinned: false },
+    { id: 3, owner: 1, title: "Talk ideas", body: "The event loop, closures, generators", pinned: false },
+  ];
+  let nextId = 4, session = signedIn ? 1 : null, clock = 3;
+  const settings = { failRate: 0, latency: 400 };
+  for (const n of notes) n.updated = clock--;
+
+  const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+  const fail = (status, code, message, details) => reply(status, { error: { code, message, ...(details && { details }) } });
+  const pub = ({ owner, updated, ...n }) => n;
+  const sorted = (list) => [...list].sort((a, b) => b.pinned - a.pinned || b.updated - a.updated);
+
+  function handle(method, url, body) {
+    const path = url.pathname;
+    if (method !== "GET" && Math.random() < settings.failRate) return fail(503, "unavailable", "The server is busy. Try again.");
+    if (path === "/api/auth/login" && method === "POST") {
+      const u = users.find((x) => x.email === String(body?.email ?? "").toLowerCase() && x.password === body?.password);
+      if (!u) return fail(401, "bad_credentials", "Wrong email or password");
+      session = u.id;
+      return reply(200, { id: u.id, email: u.email, name: u.name });
+    }
+    if (path === "/api/auth/logout" && method === "POST") { session = null; return reply(204); }
+    const user = users.find((u) => u.id === session);
+    if (!user) return fail(401, "signed_out", "Sign in first");
+    if (path === "/api/auth/me") return reply(200, { id: user.id, email: user.email, name: user.name });
+
+    const mine = notes.filter((n) => n.owner === user.id);
+    const id = Number(path.split("/")[3]);
+    const note = mine.find((n) => n.id === id);
+    if (path === "/api/notes" && method === "GET") {
+      const q = (url.searchParams.get("search") ?? "").toLowerCase();
+      return reply(200, sorted(mine.filter((n) => (n.title + " " + n.body).toLowerCase().includes(q))).map(pub));
+    }
+    if (path === "/api/notes" && method === "POST") {
+      const title = String(body?.title ?? "").trim();
+      if (!title) return fail(422, "invalid", "The note isn't valid", ["title: required text"]);
+      const n = { id: nextId++, owner: user.id, title, body: String(body.body ?? ""), pinned: Boolean(body.pinned), updated: ++clock + 100 };
+      notes.push(n);
+      return reply(201, pub(n));
+    }
+    if (!note) return fail(404, "not_found", `No note with id ${id}`);
+    if (method === "PATCH") {
+      if ("title" in body && !String(body.title).trim()) return fail(422, "invalid", "The note isn't valid", ["title: required text"]);
+      Object.assign(note, body, { updated: ++clock + 100 });
+      return reply(200, pub(note));
+    }
+    if (method === "DELETE") { notes = notes.filter((n) => n !== note); return reply(204); }
+    return fail(405, "method_not_allowed", `${method} isn't allowed here`);
+  }
+
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url, "http://localhost");
+    if (!url.pathname.startsWith("/api/")) return realFetch(input, init);
+    await new Promise((r) => setTimeout(r, settings.latency * (0.5 + Math.random())));
+    if (settings.offline) throw new TypeError("Failed to fetch");
+    return handle((init.method ?? "GET").toUpperCase(), url, init.body ? JSON.parse(init.body) : undefined);
+  };
+  return settings;
+}
+
+const server = startFakeServer({ signedIn: true });
+
+// ===== api.js: the only code that knows URLs and status codes =====
+class ApiError extends Error {
+  constructor(status, code, message, details = []) {
+    super(message);
+    Object.assign(this, { status, code, details });
+  }
+}
+async function request(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "same-origin",                 // send the session cookie
+    });
+  } catch {
+    throw new ApiError(0, "network", "Can't reach the server. Check your connection.");
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.error?.code ?? "unknown", data?.error?.message ?? `HTTP ${res.status}`, data?.error?.details);
+  return data;
+}
+const api = {
+  listNotes: (search = "") => request("GET", "/api/notes?" + new URLSearchParams({ search })),
+  createNote: (note) => request("POST", "/api/notes", note),
+};
+
+// ===== useNotes.js: loading, error and data, with no stale answers =====
+function useNotes(search) {
+  const [state, setState] = useState({ status: "loading", notes: [], error: null });
+  const [version, setVersion] = useState(0);            // bump it to load again
+  useEffect(() => {
+    let ignore = false;
+    setState((s) => ({ ...s, status: "loading" }));
+    api.listNotes(search)
+      .then((notes) => { if (!ignore) setState({ status: "done", notes, error: null }); })
+      .catch((error) => { if (!ignore) setState({ status: "error", notes: [], error }); });
+    return () => { ignore = true; };
+  }, [search, version]);
+  return { ...state, reload: () => setVersion((v) => v + 1) };
+}
+
+// ===== components =====
+function NewNote({ onCreated }) {
+  const [title, setTitle] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  async function submit(e) {
+    e.preventDefault();
+    setSaving(true); setError(null);
+    try {
+      await api.createNote({ title });
+      setTitle("");
+      onCreated();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <form onSubmit={submit}>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New note title" aria-label="New note title" />{" "}
+      <button disabled={saving}>{saving ? "Saving…" : "Add"}</button>
+      {error && <p role="alert" style={{ color: "crimson" }}>{error.message}{error.details.length > 0 && ": " + error.details.join(", ")}</p>}
+    </form>
+  );
+}
+
+function App() {
+  const [search, setSearch] = useState("");
+  const { status, notes, error, reload } = useNotes(search);
+  return (
+    <main>
+      <NewNote onCreated={reload} />
+      <p><input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search" aria-label="Search notes" />
+        {" "}<label><input type="checkbox" onChange={(e) => (server.offline = e.target.checked)} /> Pretend we're offline</label></p>
+      {status === "loading" && <p>Loading…</p>}
+      {status === "error" && <p role="alert">{error.message} <button onClick={reload}>Try again</button></p>}
+      {status === "done" && notes.length === 0 && <p>No notes{search && ` match "${search}"`}.</p>}
+      <ul>{notes.map((n) => <li key={n.id}>{n.pinned && "📌 "}<b>{n.title}</b> <small>{n.body}</small></li>)}</ul>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+</Dom>
+
+Try an empty title: the error comes from the server's `422` and its `details`. Tick "Pretend we're offline" and change the search: the list shows the network error and a button to try again.
+
+### The development proxy
+
+In development the React app runs on Vite's server (port 5173) and the API on port 3000: two origins. A proxy in `vite.config.js` forwards `/api` requests to the API, so the browser only ever talks to one origin, exactly as in production:
+
+```js
+// web/vite.config.js
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: { proxy: { "/api": "http://localhost:3000" } },
+});
+```
+
+## Step 3: sign-in and optimistic updates
+
+The finished front end adds two ideas.
+
+**Auth state in context.** An `AuthProvider` asks `GET /api/auth/me` when the app starts. Until it knows, the user is `undefined` (show "Checking…"); then it's either a user or `null` (show the sign-in form). Any component can read it with `useAuth()`, and when any request answers `401`, the app drops back to the sign-in form.
+
+**Optimistic updates.** Waiting for the server before showing a change makes an app feel slow. Instead, show the change at once, send it, and if the server says no, **undo exactly that change** and say why:
+
+| Action | Shown at once | If the server fails |
+|---|---|---|
+| add | a note with a temporary id, greyed out | remove the temporary note |
+| pin, edit | the changed note | put back the note as it was |
+| delete | the note disappears | put it back in the same place |
+
+The undo is precise on purpose. Restoring a snapshot of the whole list would also throw away other changes that succeeded in the meantime. Buttons on a note that is still saving are disabled, so nobody edits a note that doesn't have a real id yet.
+
+<Dom title="Build: the notes app front end" mode="react" height="620">
+
+```html
+<div id="root"></div>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 10px; color: #1e293b; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; background: #fff; }
+  .signin { max-width: 320px; display: grid; gap: 8px; }
+  .signin input { width: 100%; box-sizing: border-box; }
+  .new { display: grid; gap: 6px; }
+  input, textarea, button { font: inherit; }
+  .tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .notes { list-style: none; padding: 0; display: grid; gap: 6px; }
+  .notes h3 { margin: 0 0 4px; font-size: 15px; }
+  .notes p { margin: 0 0 6px; color: #475569; }
+  .notes form { display: grid; gap: 4px; }
+  .saving { opacity: 0.6; }
+  .error { color: #b91c1c; }
+  .toasts { position: fixed; bottom: 8px; left: 8px; right: 8px; }
+  .toasts p { background: #1e293b; color: white; padding: 8px 12px; border-radius: 6px; margin: 4px 0; }
+</style>
+```
+
+```js
+import { useState, useEffect, useReducer, createContext, useContext } from "react";
+import { createRoot } from "react-dom/client";
+
+// ===== A pretend back end: Y4's notes API with Y5's sign-in, running in the page =====
+// It replaces fetch() for addresses that start with /api/, waits like a network, and can be
+// told to fail. In your real project, delete this and run the Node server instead.
+function startFakeServer({ signedIn = false } = {}) {
+  const users = [{ id: 1, email: "ana@example.com", name: "Ana", password: "correct horse" }];
+  let notes = [
+    { id: 1, owner: 1, title: "Welcome to your notes", body: "Pinned notes stay at the top.", pinned: true },
+    { id: 2, owner: 1, title: "Shopping", body: "Rice, lentils, tea", pinned: false },
+    { id: 3, owner: 1, title: "Talk ideas", body: "The event loop, closures, generators", pinned: false },
+  ];
+  let nextId = 4, session = signedIn ? 1 : null, clock = 3;
+  const settings = { failRate: 0, latency: 400 };
+  for (const n of notes) n.updated = clock--;
+
+  const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+  const fail = (status, code, message, details) => reply(status, { error: { code, message, ...(details && { details }) } });
+  const pub = ({ owner, updated, ...n }) => n;
+  const sorted = (list) => [...list].sort((a, b) => b.pinned - a.pinned || b.updated - a.updated);
+
+  function handle(method, url, body) {
+    const path = url.pathname;
+    if (method !== "GET" && Math.random() < settings.failRate) return fail(503, "unavailable", "The server is busy. Try again.");
+    if (path === "/api/auth/login" && method === "POST") {
+      const u = users.find((x) => x.email === String(body?.email ?? "").toLowerCase() && x.password === body?.password);
+      if (!u) return fail(401, "bad_credentials", "Wrong email or password");
+      session = u.id;
+      return reply(200, { id: u.id, email: u.email, name: u.name });
+    }
+    if (path === "/api/auth/logout" && method === "POST") { session = null; return reply(204); }
+    const user = users.find((u) => u.id === session);
+    if (!user) return fail(401, "signed_out", "Sign in first");
+    if (path === "/api/auth/me") return reply(200, { id: user.id, email: user.email, name: user.name });
+
+    const mine = notes.filter((n) => n.owner === user.id);
+    const id = Number(path.split("/")[3]);
+    const note = mine.find((n) => n.id === id);
+    if (path === "/api/notes" && method === "GET") {
+      const q = (url.searchParams.get("search") ?? "").toLowerCase();
+      return reply(200, sorted(mine.filter((n) => (n.title + " " + n.body).toLowerCase().includes(q))).map(pub));
+    }
+    if (path === "/api/notes" && method === "POST") {
+      const title = String(body?.title ?? "").trim();
+      if (!title) return fail(422, "invalid", "The note isn't valid", ["title: required text"]);
+      const n = { id: nextId++, owner: user.id, title, body: String(body.body ?? ""), pinned: Boolean(body.pinned), updated: ++clock + 100 };
+      notes.push(n);
+      return reply(201, pub(n));
+    }
+    if (!note) return fail(404, "not_found", `No note with id ${id}`);
+    if (method === "PATCH") {
+      if ("title" in body && !String(body.title).trim()) return fail(422, "invalid", "The note isn't valid", ["title: required text"]);
+      Object.assign(note, body, { updated: ++clock + 100 });
+      return reply(200, pub(note));
+    }
+    if (method === "DELETE") { notes = notes.filter((n) => n !== note); return reply(204); }
+    return fail(405, "method_not_allowed", `${method} isn't allowed here`);
+  }
+
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url, "http://localhost");
+    if (!url.pathname.startsWith("/api/")) return realFetch(input, init);
+    await new Promise((r) => setTimeout(r, settings.latency * (0.5 + Math.random())));
+    if (settings.offline) throw new TypeError("Failed to fetch");
+    return handle((init.method ?? "GET").toUpperCase(), url, init.body ? JSON.parse(init.body) : undefined);
+  };
+  return settings;
+}
+
+const server = startFakeServer();
+
+// ===================== api.js =====================
+class ApiError extends Error {
+  constructor(status, code, message, details = []) { super(message); Object.assign(this, { status, code, details }); }
+}
+async function request(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, { method, credentials: "same-origin",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, "network", "Can't reach the server");
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.error?.code ?? "unknown", data?.error?.message ?? `HTTP ${res.status}`, data?.error?.details);
+  return data;
+}
+const api = {
+  me: () => request("GET", "/api/auth/me"),
+  login: (email, password) => request("POST", "/api/auth/login", { email, password }),
+  logout: () => request("POST", "/api/auth/logout"),
+  listNotes: () => request("GET", "/api/notes"),
+  createNote: (note) => request("POST", "/api/notes", note),
+  updateNote: (id, changes) => request("PATCH", `/api/notes/${id}`, changes),
+  deleteNote: (id) => request("DELETE", `/api/notes/${id}`),
+};
+
+// ===================== auth.jsx: who is signed in =====================
+const AuthContext = createContext(null);
+function AuthProvider({ children }) {
+  const [user, setUser] = useState(undefined);           // undefined: still asking the server
+  useEffect(() => { api.me().then(setUser, () => setUser(null)); }, []);
+  const auth = {
+    user,
+    signIn: async (email, password) => setUser(await api.login(email, password)),
+    signOut: async () => { await api.logout().catch(() => {}); setUser(null); },
+    expired: () => setUser(null),                         // the server said 401
+  };
+  return <AuthContext value={auth}>{children}</AuthContext>;
+}
+const useAuth = () => useContext(AuthContext);
+
+function SignIn() {
+  const { signIn } = useAuth();
+  const [email, setEmail] = useState("ana@example.com");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true); setError("");
+    try { await signIn(email, password); }
+    catch (err) { setError(err.message); setBusy(false); }
+  }
+  return (
+    <form className="card signin" onSubmit={submit}>
+      <h2>Sign in</h2>
+      <label>Email <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" /></label>
+      <label>Password <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
+      <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+      {error && <p role="alert" className="error">{error}</p>}
+      <p><small>The pretend server knows ana@example.com with the password "correct horse".</small></p>
+    </form>
+  );
+}
+
+// ===================== notes state: one reducer =====================
+function notesReducer(state, action) {
+  switch (action.type) {
+    case "loaded": return { status: "done", items: action.items, error: null };
+    case "failed": return { ...state, status: "error", error: action.error };
+    case "added": return { ...state, items: [action.note, ...state.items] };
+    case "inserted": return { ...state, items: state.items.toSpliced(action.index, 0, action.note) };
+    case "replaced": return { ...state, items: state.items.map((n) => (n.id === action.id ? action.note : n)) };
+    case "removed": return { ...state, items: state.items.filter((n) => n.id !== action.id) };
+    default: throw new Error("Unknown action " + action.type);
+  }
+}
+
+let toastIds = 0;
+function useToasts() {
+  const [toasts, setToasts] = useState([]);
+  const push = (text) => {
+    const id = ++toastIds;
+    setToasts((t) => [...t, { id, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+  };
+  return [toasts, push];
+}
+
+// ===================== the notes screen =====================
+let tempIds = 0;
+function Notes() {
+  const auth = useAuth();
+  const [{ status, items, error }, dispatch] = useReducer(notesReducer, { status: "loading", items: [], error: null });
+  const [toasts, toast] = useToasts();
+  const [filter, setFilter] = useState("");
+
+  const load = () => api.listNotes().then((items) => dispatch({ type: "loaded", items }), (error) => dispatch({ type: "failed", error }));
+  useEffect(() => { load(); }, []);
+
+  // Each change shows on screen at once, then goes to the server. If the server says no,
+  // undo exactly that change and say why.
+  function failed(err, undo, what) {
+    undo();
+    if (err.status === 401) { auth.expired(); return; }
+    toast(`Couldn't ${what}: ${err.message}`);
+  }
+  async function add(title, body) {
+    const temp = { id: `tmp-${++tempIds}`, title, body, pinned: false, saving: true };
+    dispatch({ type: "added", note: temp });
+    try { dispatch({ type: "replaced", id: temp.id, note: await api.createNote({ title, body }) }); }
+    catch (err) { failed(err, () => dispatch({ type: "removed", id: temp.id }), "add the note"); }
+  }
+  async function change(note, changes, what) {
+    dispatch({ type: "replaced", id: note.id, note: { ...note, ...changes, saving: true } });
+    try { dispatch({ type: "replaced", id: note.id, note: await api.updateNote(note.id, changes) }); }
+    catch (err) { failed(err, () => dispatch({ type: "replaced", id: note.id, note }), what); }
+  }
+  async function remove(note) {
+    const index = items.indexOf(note);
+    dispatch({ type: "removed", id: note.id });
+    try { await api.deleteNote(note.id); }
+    catch (err) { failed(err, () => dispatch({ type: "inserted", note, index }), "delete the note"); }
+  }
+
+  const q = filter.trim().toLowerCase();
+  const shown = items.filter((n) => (n.title + " " + n.body).toLowerCase().includes(q))
+                     .toSorted((a, b) => b.pinned - a.pinned);   // stable: keeps newest-first within each group
+  return (
+    <>
+      <header>
+        <b>{auth.user.name}'s notes</b>
+        <button onClick={auth.signOut}>Sign out</button>
+      </header>
+      <NewNote onAdd={add} />
+      <p className="tools">
+        <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" aria-label="Filter notes" />
+        <label><input type="checkbox" onChange={(e) => (server.failRate = e.target.checked ? 0.5 : 0)} /> Flaky server</label>
+        <label><input type="checkbox" onChange={(e) => (server.latency = e.target.checked ? 2000 : 400)} /> Slow network</label>
+      </p>
+      {status === "loading" && <p>Loading your notes…</p>}
+      {status === "error" && <p role="alert" className="error">{error.message} <button onClick={load}>Try again</button></p>}
+      {status === "done" && shown.length === 0 && <p>{q ? "Nothing matches." : "No notes yet. Add one above."}</p>}
+      <ul className="notes">{shown.map((n) => <NoteCard key={n.id} note={n} onChange={change} onRemove={remove} />)}</ul>
+      <div className="toasts" role="status">{toasts.map((t) => <p key={t.id}>{t.text}</p>)}</div>
+    </>
+  );
+}
+
+function NewNote({ onAdd }) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  function submit(e) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    onAdd(title.trim(), body);
+    setTitle(""); setBody("");                     // clear at once: the note is already on the list
+  }
+  return (
+    <form className="card new" onSubmit={submit}>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" aria-label="Title" />
+      <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Write something…" aria-label="Text" rows={2} />
+      <button>Add note</button>
+    </form>
+  );
+}
+
+function NoteCard({ note, onChange, onRemove }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(note.title);
+  const [body, setBody] = useState(note.body);
+  const busy = note.saving || typeof note.id === "string";
+  function save(e) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setEditing(false);
+    if (title.trim() !== note.title || body !== note.body) onChange(note, { title: title.trim(), body }, "save the note");
+  }
+  if (editing) {
+    return (
+      <li className="card">
+        <form onSubmit={save} onKeyDown={(e) => e.key === "Escape" && setEditing(false)}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" />
+          <textarea value={body} onChange={(e) => setBody(e.target.value)} aria-label="Text" rows={3} />
+          <button>Save</button> <button type="button" onClick={() => setEditing(false)}>Cancel</button>
+        </form>
+      </li>
+    );
+  }
+  return (
+    <li className={"card" + (busy ? " saving" : "")}>
+      <h3>{note.pinned && "📌 "}{note.title}</h3>
+      {note.body && <p>{note.body}</p>}
+      <div className="actions">
+        <button disabled={busy} onClick={() => onChange(note, { pinned: !note.pinned }, note.pinned ? "unpin the note" : "pin the note")}>{note.pinned ? "Unpin" : "Pin"}</button>
+        <button disabled={busy} onClick={() => { setTitle(note.title); setBody(note.body); setEditing(true); }}>Edit</button>
+        <button disabled={busy} onClick={() => onRemove(note)}>Delete</button>
+        {busy && <small> saving…</small>}
+      </div>
+    </li>
+  );
+}
+
+// ===================== App.jsx =====================
+function App() {
+  const { user } = useAuth();
+  if (user === undefined) return <p>Checking who you are…</p>;
+  return user ? <Notes /> : <SignIn />;
+}
+
+createRoot(document.getElementById("root")).render(<AuthProvider><App /></AuthProvider>);
+```
+
+</Dom>
+
+Sign in with the password shown, then tick **Flaky server**: half of all changes now fail. Pin, edit and delete a few notes and watch each failed change slide back, with a message saying what didn't work. Tick **Slow network** to see the greyed-out "saving…" state for longer.
+
+## Deploying both halves
+
+With one origin, production is one Node process. The server sends the built React files and falls back to `index.html` for any other path, so a reload on `/notes/12` still loads the app:
+
+```js
+// server/src/server.js
+import express from "express";
+import path from "node:path";
+import { createApp } from "./app.js";
+import { openDb } from "./db.js";
+
+const app = createApp({ db: openDb(process.env.DATABASE_FILE ?? "data/notes.db") });
+const web = path.resolve(import.meta.dirname, "../../web/dist");
+app.use(express.static(web));                                    // the built front end
+app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(web, "index.html")));
+
+app.listen(process.env.PORT ?? 3000, () => console.log("Listening on", process.env.PORT ?? 3000));
+```
+
+The `package.json` at the top of the project ties the two halves together:
+
+```json
+{
+  "scripts": {
+    "dev": "npm --prefix server run dev & npm --prefix web run dev",
+    "build": "npm --prefix web ci && npm --prefix web run build && npm --prefix server ci --omit=dev",
+    "start": "node server/src/server.js",
+    "test": "npm --prefix server test"
+  }
+}
+```
+
+Then pick a host that runs Node and keeps a disk for the SQLite file, such as **Render**, **Railway** or **Fly.io** (station N10), and set:
+
+- the **build command** `npm run build` and the **start command** `npm start`;
+- environment variables such as `NODE_ENV=production` and `DATABASE_FILE`, pointing at the host's persistent disk;
+- a **health check** on `/health`;
+- **HTTPS**, which these hosts give you, and which `Secure` cookies need.
+
+A GitHub Actions workflow (station P6) that runs `npm test` and then deploys only if the tests pass completes the loop.
+
+<Callout kind="note" title="If the halves must live apart">
+When the front end has to be on a static host and the API somewhere else, the API needs CORS for that one origin with `credentials: true`, cookies need `SameSite=None; Secure`, and some browsers will still refuse them as third-party cookies. That's why separate deployments usually switch to short-lived access tokens in the `Authorization` header, with a refresh step. Prefer one origin, or put both under one domain (`app.example.com` and `api.example.com` count as the same site for `SameSite`).
+</Callout>
+
+<Callout kind="deep" title="What real projects add">
+**TanStack Query** handles loading, caching, refetching and optimistic updates with rollback for you (`onMutate`, `onError`). React 19's **`useOptimistic`** hook covers simple cases. Frameworks such as **Next.js** and **React Router** (station S5) blur the line further with server functions, so the "API" is just functions you call. Knowing how the plain version works is what lets you use those well.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write the two cookie helpers a server needs. `parseCookies(header)` turns a `Cookie` header like `&quot;sid=abc; theme=dark&quot;` into an object, decoding values with `decodeURIComponent`, skipping empty pieces and pieces without `=`, and keeping everything after the first `=`. `serializeCookie(name, value, options)` builds a `Set-Cookie` value: `name=encodedValue`, then, when given, `Max-Age=…`, `Path=…`, `HttpOnly`, `Secure` and `SameSite=…`, in that order, joined by `&quot;; &quot;`.">
+
+```js
+function parseCookies(header = "") {
+  return {};
+}
+function serializeCookie(name, value, options = {}) {
+  return `${name}=${value}`;
+}
+```
+
+```js
+function parseCookies(header = "") {
+  const out = {};
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const key = part.slice(0, i).trim();
+    if (key) out[key] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function serializeCookie(name, value, { maxAge, path, httpOnly, secure, sameSite } = {}) {
+  const parts = [`${name}=${encodeURIComponent(value)}`];
+  if (maxAge !== undefined) parts.push(`Max-Age=${maxAge}`);
+  if (path) parts.push(`Path=${path}`);
+  if (httpOnly) parts.push("HttpOnly");
+  if (secure) parts.push("Secure");
+  if (sameSite) parts.push(`SameSite=${sameSite}`);
+  return parts.join("; ");
+}
+```
+
+```js
+return [
+  parseCookies("sid=abc123; theme=dark"),
+  parseCookies("  a=1;;b = two%20words ; token=x=y=z; junk"),
+  parseCookies(""),
+  serializeCookie("sid", "abc", { maxAge: 604800, path: "/", httpOnly: true, secure: true, sameSite: "Lax" }),
+  serializeCookie("note", "hi there; ok", { path: "/" }),
+  serializeCookie("sid", "", { maxAge: 0, path: "/" }),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `createClient(fetchImpl)`, a small API client like step 2's. It returns `request(method, path, body)`, which calls `fetchImpl(path, options)`, sending a JSON body with the `Content-Type` header when there is one. A `204` resolves to `null`, other successes to the parsed JSON. A failed response throws an `ApiError` (already written) built from the body's `error` object, falling back to code `&quot;unknown&quot;` and message `&quot;HTTP 500&quot;` (with the real status) when the body isn't the usual shape. If `fetchImpl` itself rejects, throw `ApiError(0, &quot;network&quot;, &quot;Can't reach the server&quot;)`.">
+
+```js
+class ApiError extends Error {
+  constructor(status, code, message, details = []) { super(message); Object.assign(this, { status, code, details }); }
+}
+function createClient(fetchImpl) {
+  return async function request(method, path, body) {
+    const res = await fetchImpl(path, { method, body });
+    return res.json();
+  };
+}
+```
+
+```js
+class ApiError extends Error {
+  constructor(status, code, message, details = []) { super(message); Object.assign(this, { status, code, details }); }
+}
+function createClient(fetchImpl) {
+  return async function request(method, path, body) {
+    let res;
+    try {
+      res = await fetchImpl(path, {
+        method,
+        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError(0, "network", "Can't reach the server");
+    }
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const e = data?.error;
+      throw new ApiError(res.status, e?.code ?? "unknown", e?.message ?? `HTTP ${res.status}`, e?.details);
+    }
+    return data;
+  };
+}
+```
+
+```js
+const seen = [];
+const fake = async (path, opts) => {
+  seen.push(`${opts.method} ${path} ${opts.headers?.["Content-Type"] ?? "-"} ${opts.body ?? "-"}`);
+  if (path === "/down") throw new TypeError("Failed to fetch");
+  const json = (status, data) => new Response(data === undefined ? null : JSON.stringify(data), { status });
+  if (path === "/ok") return json(200, { id: 1 });
+  if (path === "/gone") return json(204);
+  if (path === "/bad") return json(422, { error: { code: "invalid", message: "The note isn't valid", details: ["title: required text"] } });
+  return new Response("<h1>Oops</h1>", { status: 502 });
+};
+const request = createClient(fake);
+const show = (p) => p.then((v) => ["ok", v], (e) => [e.constructor.name, e.status, e.code, e.message, e.details]);
+return [
+  await show(request("POST", "/ok", { title: "Hi" })),
+  await show(request("DELETE", "/gone")),
+  await show(request("POST", "/bad", { title: "" })),
+  await show(request("GET", "/html")),
+  await show(request("GET", "/down")),
+  seen,
+];
+```
+
+</JsCh>
+
+<DomCh mode="react" ask="Make ticking a task optimistic. Right now the box only changes when the pretend server answers. Change `toggle` so the box changes at once; if saving fails (task 2 always fails), put the box back as it was and show `Couldn't save &quot;Buy milk&quot;` (with the task's text) in `#error`. Clear the message when the next change starts.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+// A pretend server: saving task 2 always fails.
+const saveDone = (id, done) => new Promise((resolve, reject) =>
+  setTimeout(() => (id === 2 ? reject(new Error("The server is busy")) : resolve({ id, done })), 100));
+
+function Tasks() {
+  const [tasks, setTasks] = useState([
+    { id: 1, text: "Buy rice", done: false },
+    { id: 2, text: "Buy milk", done: false },
+  ]);
+  const [error, setError] = useState("");
+
+  async function toggle(task) {
+    // Waits for the server before the box changes, so it feels slow.
+    const saved = await saveDone(task.id, !task.done);
+    setTasks((ts) => ts.map((t) => (t.id === saved.id ? { ...t, done: saved.done } : t)));
+  }
+
+  return (
+    <div>
+      <ul>
+        {tasks.map((t) => (
+          <li key={t.id}>
+            <label><input type="checkbox" checked={t.done} onChange={() => toggle(t)} /> {t.text}</label>
+          </li>
+        ))}
+      </ul>
+      <p id="error">{error}</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<Tasks />);
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+// A pretend server: saving task 2 always fails.
+const saveDone = (id, done) => new Promise((resolve, reject) =>
+  setTimeout(() => (id === 2 ? reject(new Error("The server is busy")) : resolve({ id, done })), 100));
+
+function Tasks() {
+  const [tasks, setTasks] = useState([
+    { id: 1, text: "Buy rice", done: false },
+    { id: 2, text: "Buy milk", done: false },
+  ]);
+  const [error, setError] = useState("");
+  const setDone = (id, done) => setTasks((ts) => ts.map((t) => (t.id === id ? { ...t, done } : t)));
+
+  async function toggle(task) {
+    setError("");
+    setDone(task.id, !task.done);              // show it at once
+    try {
+      await saveDone(task.id, !task.done);
+    } catch {
+      setDone(task.id, task.done);             // the server said no: put it back
+      setError(`Couldn't save "${task.text}"`);
+    }
+  }
+
+  return (
+    <div>
+      <ul>
+        {tasks.map((t) => (
+          <li key={t.id}>
+            <label><input type="checkbox" checked={t.done} onChange={() => toggle(t)} /> {t.text}</label>
+          </li>
+        ))}
+      </ul>
+      <p id="error">{error}</p>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<Tasks />);
+```
+
+```js
+const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+const box = (i) => document.querySelectorAll("input[type=checkbox]")[i];
+const read = () => [...document.querySelectorAll("input[type=checkbox]")].map((b) => b.checked).join(",") + " | " + document.getElementById("error").textContent;
+const out = [];
+box(0).click(); await tick(20); out.push(read()); await tick(200); out.push(read());
+box(1).click(); await tick(20); out.push(read()); await tick(200); out.push(read());
+box(0).click(); await tick(20); out.push(read());
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why mark the session cookie HttpOnly?", ["It makes it faster", "So JavaScript, including an attacker's injected script, can't read it", "So it works over HTTP", "So it never expires"], 1, "The browser still sends it; scripts just can't see it."],
+  ["Ben asks for Ana's note by id. What should the API answer?", ["200 with the note", "403 Forbidden", "404, as if it didn't exist", "500"], 2, "Don't confirm that someone else's record exists."],
+  ["What does the Vite proxy do in development?", ["Speeds up builds", "Forwards /api requests to the Node server so the page and the API look like one origin", "Adds CORS headers", "Caches API answers"], 1, "The browser only talks to Vite's port."],
+  ["An optimistic delete fails. What should the app do?", ["Reload the whole page", "Put that note back where it was and say the delete didn't work", "Nothing; it'll fix itself", "Delete it again"], 1, "Undo exactly the change that failed."],
+  ["Why restore one note instead of a snapshot of the whole list when an update fails?", ["It's shorter", "A snapshot would also undo other changes that succeeded in the meantime", "Snapshots aren't allowed in React", "To save memory"], 1, "Changes can overlap; undo only your own."],
+]} />
+
+## Exercises
+
+### 1. Put it online
+Build the project with the folder layout above, real Express and the Y4 test suite plus tests for sign-in and ownership, and deploy it to a Node host with a persistent disk. Sign up from your phone and check that a second account can't see your notes.
+
+### 2. Sign-up and a better sign-in
+Add a sign-up form with live validation, a "show password" button, and rate limiting on `POST /api/auth/login` (station N7's middleware). Then add "Sign out everywhere", which deletes all of a user's sessions.
+
+### 3. Rebuild the data layer with TanStack Query
+Replace `useNotes` and the reducer with `useQuery` and `useMutation`, keeping the optimistic updates (`onMutate` saves the old value, `onError` puts it back, `onSettled` refetches). Compare the amount of code, and what you got for free, like refetching when the tab regains focus.
