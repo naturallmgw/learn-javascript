@@ -1,0 +1,379 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Web Components"
+track: f
+module: f8
+meta: "about 55 minutes · custom elements · the lifecycle callbacks · attributes and properties · shadow DOM and scoped styles · slots · templates · custom events · form-associated elements · when to use them · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "What if you could add your own HTML tags, such as a star rating or a date picker, that work in any page and any framework? Web Components are the browser's built-in way to do exactly that, with no library at all. In this last station of the Pink line you'll define custom elements, give them private markup and styles with shadow DOM, and build a reusable star-rating element."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f8-component" wide caption="A custom element is your own HTML tag backed by a class. Inside, a shadow root holds private markup and styles that the page's CSS can't break; slots let the page pass its own content in." />
+
+## Three technologies
+
+"Web Components" is an umbrella name for three browser features that work together:
+
+1. **Custom elements**: define a new tag, such as `<star-rating>`, backed by a JavaScript class.
+2. **Shadow DOM**: give an element a private, encapsulated DOM tree with its own scoped styles.
+3. **HTML templates**: `<template>` and `<slot>` for reusable markup (you met templates in station O3).
+
+Because the result is a real HTML element, it works wherever HTML works: plain pages, React, Vue, Svelte, server-rendered sites, even a CMS. That's their big strength, and why design systems at companies such as GitHub, Adobe and Microsoft ship them.
+
+## Defining a custom element
+
+Write a class that extends `HTMLElement` and register it with `customElements.define`. The name **must contain a hyphen** (so it can never clash with a future built-in tag):
+
+<Dom title="Your first custom element" height="130">
+
+```html
+<hello-badge name="Ada"></hello-badge>
+<hello-badge name="Linus"></hello-badge>
+<hello-badge></hello-badge>
+```
+
+```js
+class HelloBadge extends HTMLElement {
+  connectedCallback() {                     // runs when the element is added to the page
+    const name = this.getAttribute("name") ?? "stranger";
+    this.textContent = `👋 Hello, ${name}!`;
+    this.style.cssText = "display:inline-block;margin:4px;padding:4px 10px;border-radius:12px;background:#e7f0ff";
+  }
+}
+customElements.define("hello-badge", HelloBadge);
+
+// it's a real element: create it from code too
+const extra = document.createElement("hello-badge");
+extra.setAttribute("name", "Grace");
+document.body.append(extra);
+console.log("is it an HTMLElement?", extra instanceof HTMLElement, "| tag:", extra.tagName);
+```
+
+</Dom>
+
+Elements in the HTML before `define` runs are **upgraded** once it does. Until then they're plain unknown elements; CSS `:not(:defined)` lets you hide them to avoid a flash of unstyled content.
+
+## The lifecycle
+
+A custom element's class can define these callbacks:
+
+| Callback | Runs when |
+| --- | --- |
+| `constructor()` | the element is created. Call `super()` first. Set up state and shadow DOM, but don't read attributes or children yet. |
+| `connectedCallback()` | it's added to the document. Render, add global listeners, start timers. |
+| `disconnectedCallback()` | it's removed. Clean up listeners and timers here (station K5). |
+| `attributeChangedCallback(name, old, value)` | an attribute listed in `static observedAttributes` changes. |
+| `adoptedCallback()` | it's moved to another document (rare). |
+
+## Attributes and properties
+
+HTML gives you **attributes** (strings in the markup); JavaScript prefers **properties** (any type). Good components support both and keep them in step, like built-in elements do (`input.value`, `input.disabled`): expose a property with a getter and setter that reflects to the attribute, and react to attribute changes in `attributeChangedCallback`.
+
+<Dom title="Attributes, properties and re-rendering" height="170">
+
+```html
+<progress-pill value="30"></progress-pill>
+<button id="more">+10</button>
+```
+
+```js
+class ProgressPill extends HTMLElement {
+  static observedAttributes = ["value"];
+
+  get value() { return Number(this.getAttribute("value") ?? 0); }
+  set value(v) { this.setAttribute("value", String(Math.max(0, Math.min(100, v)))); } // reflect to the attribute
+
+  connectedCallback() { this.render(); }
+  attributeChangedCallback(name, oldValue, newValue) {
+    console.log(`${name}: ${oldValue} → ${newValue}`);
+    this.render();
+  }
+  render() {
+    this.innerHTML = "";
+    const bar = document.createElement("div");
+    bar.style.cssText = `height:14px;width:${this.value * 2}px;background:seagreen;border-radius:7px;transition:width .3s`;
+    const label = document.createElement("span");
+    label.textContent = ` ${this.value}%`;
+    this.style.cssText = "display:flex;align-items:center;gap:6px;margin-bottom:8px";
+    this.append(bar, label);
+  }
+}
+customElements.define("progress-pill", ProgressPill);
+
+const pill = document.querySelector("progress-pill");
+document.getElementById("more").onclick = () => { pill.value += 10; };  // property
+```
+
+</Dom>
+
+## Shadow DOM: private markup and styles
+
+Without shadow DOM, the page's CSS can accidentally restyle your component's insides, and your component's CSS can leak out. Calling `this.attachShadow({ mode: "open" })` gives the element a **shadow root**: a separate DOM tree whose styles only apply inside it, and whose elements `document.querySelector` can't see. The page sees just the element itself.
+
+<Dom title="Styles that don't leak" parts="html css js" height="160">
+
+```html
+<p>A page paragraph.</p>
+<fancy-card>Card content from the page</fancy-card>
+```
+
+```css
+/* the page's styles */
+p { color: crimson; font-weight: bold; }
+```
+
+```js
+class FancyCard extends HTMLElement {
+  constructor() {
+    super();
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = `
+      <style>
+        :host { display: block; border: 2px solid #88a; border-radius: 10px; padding: 8px 12px; }
+        p { color: steelblue; margin: 0 0 4px; font-style: italic; }  /* only inside the card */
+      </style>
+      <p>A paragraph inside the shadow root</p>
+      <slot></slot>`;
+  }
+}
+customElements.define("fancy-card", FancyCard);
+
+console.log("paragraphs the page can see:", document.querySelectorAll("p").length);
+console.log("inside the shadow root:", document.querySelector("fancy-card").shadowRoot.querySelectorAll("p").length);
+```
+
+</Dom>
+
+The page's red `p` rule didn't reach the card's paragraph, and the card's blue rule didn't touch the page's. Inside shadow styles:
+
+- **`:host`** styles the element itself (`:host([disabled])` when it has an attribute).
+- **CSS custom properties** (`var(--card-accent, #88a)`) *do* inherit into shadow trees: they're the intended way for pages to theme components.
+- **`::part(name)`** lets the page style elements you mark with `part="name"`.
+
+## Slots
+
+A **`<slot>`** in the shadow tree is a placeholder where the element's own children (its **light DOM**) appear. Named slots (`<slot name="title">`) take children marked `slot="title"`; an unnamed slot takes the rest. The children stay in the page's DOM and keep the page's styles, but are shown inside your layout. The `slotchange` event tells you when they change.
+
+## A reusable star rating
+
+Putting it together: a `<star-rating>` with shadow DOM, a `value` property reflected to an attribute, keyboard support, and a custom `change` event so pages can react (station O4):
+
+<Dom title="star-rating" height="160">
+
+```html
+<label id="lbl">Rate this recipe:</label>
+<star-rating value="3" max="5" aria-labelledby="lbl"></star-rating>
+<p id="said"></p>
+```
+
+```js
+class StarRating extends HTMLElement {
+  static observedAttributes = ["value", "max"];
+  #root = this.attachShadow({ mode: "open" });
+
+  get value() { return Number(this.getAttribute("value") ?? 0); }
+  set value(v) { this.setAttribute("value", String(v)); }
+  get max() { return Number(this.getAttribute("max") ?? 5); }
+
+  connectedCallback() {
+    this.setAttribute("role", "slider");
+    this.tabIndex = 0;
+    this.addEventListener("keydown", this.#onKey);
+    this.#render();
+  }
+  disconnectedCallback() { this.removeEventListener("keydown", this.#onKey); }
+  attributeChangedCallback() { this.#render(); }
+
+  #choose(v) {
+    v = Math.max(1, Math.min(this.max, v));
+    if (v === this.value) return;
+    this.value = v;
+    this.dispatchEvent(new CustomEvent("change", { detail: { value: v }, bubbles: true }));
+  }
+  #onKey = (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowUp") this.#choose(this.value + 1);
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") this.#choose(this.value - 1);
+  };
+  #render() {
+    this.setAttribute("aria-valuenow", this.value);
+    this.setAttribute("aria-valuemax", this.max);
+    this.#root.innerHTML = `<style>
+        button { border: 0; background: none; font-size: 26px; cursor: pointer; color: #ccc; padding: 0 1px; }
+        button.on { color: var(--star-color, gold); }
+      </style>`;
+    for (let i = 1; i <= this.max; i++) {
+      const b = document.createElement("button");
+      b.textContent = "★";
+      b.tabIndex = -1;
+      b.setAttribute("aria-label", `${i} star${i > 1 ? "s" : ""}`);
+      b.className = i <= this.value ? "on" : "";
+      b.addEventListener("click", () => this.#choose(i));
+      this.#root.append(b);
+    }
+  }
+}
+customElements.define("star-rating", StarRating);
+
+document.querySelector("star-rating").addEventListener("change", (e) => {
+  document.getElementById("said").textContent = `You chose ${e.detail.value} stars.`;
+  console.log("change event:", e.detail);
+});
+```
+
+</Dom>
+
+Click the stars, or focus the element and use the arrow keys. A page can recolour the stars with `star-rating { --star-color: tomato; }`, set `value` from code, and listen for `change` like any input.
+
+<Callout kind="note" title="Form-associated elements">
+Custom elements can take part in forms like real inputs: add `static formAssociated = true` and call `this.attachInternals()`, then `internals.setFormValue(value)` sends a value with the form and `internals.setValidity(...)` joins in built-in validation (station O5).
+</Callout>
+
+## When to use them
+
+Web Components shine for **reusable widgets shared across projects or frameworks**: design-system buttons and inputs, embeddable widgets for other people's sites, and progressive enhancement of server-rendered HTML. They're lower-level than frameworks: there's no built-in state management or efficient re-rendering, so for whole applications most teams use a framework (Silver line), or a thin library such as **Lit** that adds reactive properties and templates on top of Web Components. Server-side rendering of shadow DOM is possible with **declarative shadow DOM** (`<template shadowrootmode="open">`).
+
+## Challenges
+
+<DomCh ask="Define a custom element `<count-up>` that shows a button whose text is the current count (starting from the element’s `start` attribute, or 0), and adds one each time the button is clicked. Put the button in an open shadow root. The check clicks it.">
+
+```html
+<count-up start="5"></count-up>
+```
+
+```js
+class CountUp extends HTMLElement {
+  connectedCallback() {
+    const b = document.createElement("button");
+    b.textContent = "0";
+    this.append(b);
+  }
+}
+customElements.define("count-up", CountUp);
+```
+
+```js
+class CountUp extends HTMLElement {
+  connectedCallback() {
+    let n = Number(this.getAttribute("start") ?? 0);
+    const root = this.shadowRoot ?? this.attachShadow({ mode: "open" });
+    const b = document.createElement("button");
+    b.textContent = String(n);
+    b.addEventListener("click", () => (b.textContent = String(++n)));
+    root.replaceChildren(b);
+  }
+}
+customElements.define("count-up", CountUp);
+```
+
+```js
+const el = document.querySelector("count-up");
+const b = el.shadowRoot?.querySelector("button");
+if (!b) return "no button in the shadow root";
+const seen = [b.textContent];
+b.click(); b.click(); seen.push(b.textContent);
+seen.push(document.querySelectorAll("button").length);
+return seen;
+```
+
+</DomCh>
+
+<DomCh ask="Define `<user-chip>` with `static observedAttributes` so that its text is always `@` followed by its `name` attribute, even when the attribute changes later. Also add a `name` property whose getter and setter read and write the attribute.">
+
+```html
+<user-chip name="ada"></user-chip>
+```
+
+```js
+class UserChip extends HTMLElement {
+  connectedCallback() { this.textContent = "@" + this.getAttribute("name"); }
+}
+customElements.define("user-chip", UserChip);
+```
+
+```js
+class UserChip extends HTMLElement {
+  static observedAttributes = ["name"];
+  get name() { return this.getAttribute("name") ?? ""; }
+  set name(v) { this.setAttribute("name", v); }
+  connectedCallback() { this.textContent = "@" + this.name; }
+  attributeChangedCallback() { this.textContent = "@" + this.name; }
+}
+customElements.define("user-chip", UserChip);
+```
+
+```js
+const chip = document.querySelector("user-chip");
+const seen = [chip.textContent];
+chip.setAttribute("name", "grace"); seen.push(chip.textContent);
+chip.name = "linus"; seen.push(chip.textContent, chip.getAttribute("name"));
+return seen;
+```
+
+</DomCh>
+
+<DomCh ask="Define `<toggle-switch>` that toggles its own `checked` attribute when clicked and then dispatches a bubbling custom event named `toggle` whose `detail` is ``{ checked }`` (true or false). Start unchecked. The page counts the events.">
+
+```html
+<toggle-switch>Dark mode</toggle-switch>
+<p id="log"></p>
+```
+
+```js
+class ToggleSwitch extends HTMLElement {
+  connectedCallback() {
+    this.addEventListener("click", () => this.toggleAttribute("checked"));
+  }
+}
+customElements.define("toggle-switch", ToggleSwitch);
+```
+
+```js
+class ToggleSwitch extends HTMLElement {
+  connectedCallback() {
+    this.addEventListener("click", () => {
+      const checked = this.toggleAttribute("checked");
+      this.dispatchEvent(new CustomEvent("toggle", { detail: { checked }, bubbles: true }));
+    });
+  }
+}
+customElements.define("toggle-switch", ToggleSwitch);
+```
+
+```js
+const got = [];
+document.addEventListener("toggle", (e) => got.push(e.detail.checked));
+const t = document.querySelector("toggle-switch");
+t.click(); t.click(); t.click();
+return [got, t.hasAttribute("checked")];
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which is a valid custom element name?", ["starrating", "StarRating", "star-rating", "star_rating"], 2, "Custom element names must contain a hyphen."],
+  ["Where should a component remove its window listeners?", ["constructor", "connectedCallback", "disconnectedCallback", "attributeChangedCallback"], 2, "It runs when the element leaves the page."],
+  ["What does attributeChangedCallback need in order to run?", ["Nothing", "The attribute listed in static observedAttributes", "A shadow root", "A slot"], 1, "Only observed attributes trigger it."],
+  ["Can the page's CSS rule `p { color: red }` style a p inside a shadow root?", ["Yes", "No, shadow styles are encapsulated", "Only with !important", "Only in Firefox"], 1, "Custom properties and ::part are the ways in."],
+  ["What does a slot do?", ["Stores data", "Shows the element's own children at that place in the shadow tree", "Defines an attribute", "Loads a module"], 1, "Children stay in the light DOM but appear in your layout."],
+]} />
+
+## Exercises
+
+### 1. A reusable star-rating element, finished
+Take the `star-rating` from this page and make it form-associated, so it submits its value with a form and can be `required`. Add a `readonly` attribute, half-star display for averages such as 3.5, and theming with `::part(star)`.
+
+### 2. A tabs component
+Build `<tab-group>` with `<tab-panel label="...">` children: the shadow root draws the tab buttons from the children's labels and uses slots to show the selected panel. Include the keyboard behaviour from station O10.
+
+### 3. Use it in a framework
+Load your `star-rating` in a small React or Vue project (Silver line) and use it like any element. How do you pass the value in and listen to the `change` event in that framework?

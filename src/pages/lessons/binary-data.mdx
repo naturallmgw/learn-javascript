@@ -1,0 +1,293 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Binary data"
+track: f
+module: f4
+meta: "about 50 minutes · bytes and bits · ArrayBuffer · typed arrays · DataView and byte order · TextEncoder and TextDecoder · Blob and File · base64 · reading a file's bytes · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Most JavaScript works with text and numbers, but images, audio, files, network protocols and WebAssembly are all raw bytes. JavaScript has a complete set of tools for them: buffers of memory and typed views onto them. In this station you'll read and write bytes, handle text encodings properly, and finish by reading the width and height of a PNG image straight from its bytes."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f4-views" wide caption="An ArrayBuffer is a block of raw bytes with no type. Typed arrays and DataView are views that read the same bytes as 8-bit, 16-bit, 32-bit or 64-bit numbers." />
+
+## Bytes, bits and hex
+
+A **byte** is 8 bits, so it holds a whole number from 0 to 255. Bigger numbers take several bytes: 2 bytes give 0 to 65,535, 4 bytes about 4.3 billion. Bytes are usually written in **hexadecimal** (base 16), two digits each, from `00` to `FF`. JavaScript writes hex numbers with `0x` (`0xFF` is 255), and `n.toString(16)` and `parseInt(s, 16)` convert.
+
+## ArrayBuffer and typed arrays
+
+An **`ArrayBuffer`** is a fixed-length block of memory, filled with zeros. You can't read it directly; you look at it through a **view**. A **typed array** views the buffer as a list of numbers of one type:
+
+| Type | Bytes each | Range |
+| --- | --- | --- |
+| `Uint8Array` | 1 | 0 to 255 |
+| `Uint8ClampedArray` | 1 | 0 to 255, rounding and clamping instead of wrapping (canvas pixels) |
+| `Int8Array` | 1 | −128 to 127 |
+| `Uint16Array`, `Int16Array` | 2 | 0 to 65,535 / −32,768 to 32,767 |
+| `Uint32Array`, `Int32Array` | 4 | 0 to 4,294,967,295 / ±2.1 billion |
+| `Float32Array`, `Float64Array` | 4, 8 | decimal numbers |
+| `BigInt64Array`, `BigUint64Array` | 8 | 64-bit whole numbers as BigInt |
+
+Typed arrays have most array methods (`map`, `slice`, `indexOf`, `fill`, `set`, `subarray`), but a fixed length and one type. Values that don't fit **wrap around** rather than growing:
+
+<Js title="One buffer, several views">
+
+```js
+const buffer = new ArrayBuffer(8);              // 8 zero bytes
+const bytes = new Uint8Array(buffer);
+const words = new Uint16Array(buffer);
+const floats = new Float64Array(buffer);
+
+bytes[0] = 255;
+bytes[1] = 1;
+console.log("bytes:", bytes);
+console.log("as 16-bit numbers:", words);       // bytes 0 and 1 combined: 1*256 + 255 = 511 (little-endian)
+console.log("as one 64-bit float:", floats[0]);
+
+bytes[2] = 300;                                 // doesn't fit: wraps to 300 - 256
+console.log("300 stored in a byte:", bytes[2]);
+const clamped = new Uint8ClampedArray([300, -20, 12.6]);
+console.log("clamped:", clamped);
+
+const direct = new Uint8Array([0x48, 0x69]);    // make a typed array straight from numbers
+console.log(direct, direct.buffer.byteLength, "bytes");
+const part = direct.subarray(1);                // a view of part of the same memory, not a copy
+part[0] = 0x6f;
+console.log("changing the subarray changed the original:", direct);
+```
+
+</Js>
+
+## DataView and byte order
+
+When a number takes several bytes, which byte comes first? **Little-endian** stores the smallest byte first (almost all computers do this internally); **big-endian** stores the largest first (most network protocols and many file formats, including PNG, do this). Typed arrays use your computer's order, so for reading files and protocols use a **`DataView`**, which reads any type at any byte offset in the order you choose:
+
+<Js title="Reading numbers with DataView">
+
+```js
+const view = new DataView(new ArrayBuffer(8));
+view.setUint32(0, 0x12345678);           // big-endian by default
+view.setUint32(4, 0x12345678, true);     // true = little-endian
+
+const hex = (dv) => [...new Uint8Array(dv.buffer)].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+console.log("bytes:", hex(view));         // 12 34 56 78 | 78 56 34 12
+
+console.log("read big-endian:", view.getUint32(0).toString(16));
+console.log("read with the wrong order:", view.getUint32(0, true).toString(16));
+console.log("16-bit at offset 1:", view.getUint16(1).toString(16));
+
+view.setFloat32(0, Math.PI);
+console.log("a float32 round trip:", view.getFloat32(0));   // close, but float32 has less precision
+```
+
+</Js>
+
+## Text and bytes: TextEncoder and TextDecoder
+
+Strings are text; to send or store them as bytes you need an **encoding**, and on the web that's almost always **UTF-8**. In UTF-8, plain English letters take 1 byte, accented letters 2, most other scripts 3, and emoji 4. `TextEncoder` turns a string into UTF-8 bytes; `TextDecoder` turns bytes back into a string (and can read other encodings too):
+
+<Js title="UTF-8 in practice">
+
+```js
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+for (const s of ["A", "é", "ব", "€", "😀", "naïve café"]) {
+  const bytes = enc.encode(s);
+  console.log(JSON.stringify(s).padEnd(14), "length", String(s.length).padStart(2), "→", bytes.length, "bytes:", [...bytes].map((b) => b.toString(16)).join(" "));
+}
+
+console.log(dec.decode(new Uint8Array([0x48, 0x69, 0x20, 0xf0, 0x9f, 0x91, 0x8b])));
+console.log(new TextDecoder("utf-16le").decode(new Uint8Array([0x48, 0, 0x69, 0])));
+console.log("cut in the middle of an emoji:", dec.decode(enc.encode("😀").slice(0, 3)));
+```
+
+</Js>
+
+Notice that `"😀".length` is 2 (JavaScript strings count UTF-16 units) but it's 4 bytes in UTF-8. Always measure size limits in bytes with `TextEncoder` when bytes are what matter, such as a database column or a request body. Cutting bytes in the middle of a character gives the replacement character `�`.
+
+## Blob, File and base64
+
+A **`Blob`** is an immutable chunk of binary data with a MIME type, such as an image you've generated or a download you want to offer. A **`File`** is a Blob with a name and date, which is what `<input type="file">` and drag and drop give you. Read their bytes with `await blob.arrayBuffer()`, or text with `await blob.text()`. `URL.createObjectURL(blob)` makes a temporary address for showing or downloading it (call `URL.revokeObjectURL` when done).
+
+**Base64** encodes bytes as text using 64 safe characters, about a third bigger than the bytes. It's used for data URLs (`data:image/png;base64,...`), embedding binary in JSON, and HTTP basic authentication. `btoa` and `atob` work on "binary strings" (one character per byte), so convert carefully; newer engines add `Uint8Array.prototype.toBase64()` and `Uint8Array.fromBase64()`, which do it directly.
+
+<Js title="Blobs and base64">
+
+```js
+const blob = new Blob(["Hello, ", "binary world! 👋"], { type: "text/plain" });
+console.log("size in bytes:", blob.size, "| type:", blob.type);
+const bytes = new Uint8Array(await blob.arrayBuffer());
+console.log("first bytes:", bytes.slice(0, 5));
+console.log("as text again:", await blob.text());
+
+// bytes → base64 with btoa (via a binary string) and back
+const toBase64 = (u8) => btoa(Array.from(u8, (b) => String.fromCharCode(b)).join(""));
+const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const b64 = toBase64(bytes);
+console.log("base64:", b64);
+console.log("round trip ok:", new TextDecoder().decode(fromBase64(b64)) === (await blob.text()));
+console.log("built-in toBase64 available here?", typeof Uint8Array.prototype.toBase64 === "function");
+```
+
+</Js>
+
+## Reading a file's bytes
+
+Many file formats start with a fixed **signature** ("magic number") and a header at known offsets. That lets you identify a file and read facts about it without any library. Try it with any image from your computer: the page below reads the first bytes of the file you pick and recognises PNG, JPEG, GIF, PDF and ZIP files.
+
+<Dom title="What kind of file is this?" height="150">
+
+```html
+<input type="file" id="pick">
+<pre id="out">Choose a file…</pre>
+```
+
+```js
+const signatures = [
+  ["PNG image", [0x89, 0x50, 0x4e, 0x47]],
+  ["JPEG image", [0xff, 0xd8, 0xff]],
+  ["GIF image", [0x47, 0x49, 0x46, 0x38]],
+  ["PDF document", [0x25, 0x50, 0x44, 0x46]],
+  ["ZIP archive (also .docx, .xlsx)", [0x50, 0x4b, 0x03, 0x04]],
+];
+document.getElementById("pick").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+  const kind = signatures.find(([, sig]) => sig.every((b, i) => head[i] === b))?.[0] ?? "unknown";
+  const hex = [...head.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+  let extra = "";
+  if (kind === "PNG image") {
+    const dv = new DataView(head.buffer);
+    extra = `\nsize: ${dv.getUint32(16)} × ${dv.getUint32(20)} pixels`;
+  }
+  document.getElementById("out").textContent = `${file.name}, ${file.size} bytes\nfirst bytes: ${hex}\nlooks like: ${kind}${extra}`;
+  console.log(file.name, "→", kind);
+});
+```
+
+</Dom>
+
+A PNG file always starts with the 8 bytes `89 50 4E 47 0D 0A 1A 0A`, then a chunk called `IHDR` whose data begins at byte 16 with the width and then the height, each a 4-byte **big-endian** number. The page reads them with `getUint32` (big-endian is DataView's default).
+
+<Callout kind="deep" title="Where else you'll meet bytes">
+`fetch` responses have `arrayBuffer()` and streams of `Uint8Array` chunks (station G7); WebSockets can send binary messages; canvas `getImageData` gives RGBA bytes; the Web Crypto API takes and returns buffers; and WebAssembly modules share memory with JavaScript as an `ArrayBuffer`. Node's `Buffer` (station N2) is a `Uint8Array` with extra methods.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `toHex(bytes)` that turns a Uint8Array into lower-case hex with two digits per byte and no spaces, and `fromHex(text)` that turns such a string back into a Uint8Array.">
+
+```js
+function toHex(bytes) {
+  return [...bytes].map((b) => b.toString(16)).join("");
+}
+function fromHex(text) {
+  return new Uint8Array(text.length);
+}
+```
+
+```js
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function fromHex(text) {
+  const out = new Uint8Array(text.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+```
+
+```js
+return [toHex(new Uint8Array([0, 9, 10, 255, 128])), [...fromHex("00090aff80")], toHex(fromHex("cafebabe")), toHex(new TextEncoder().encode("Hi!"))];
+```
+
+</JsCh>
+
+<JsCh ask="Write `pngSize(bytes)` that takes the first bytes of a file as a Uint8Array and returns ``{ width, height }`` if it starts with the PNG signature `89 50 4E 47 0D 0A 1A 0A`, reading the width and height as big-endian 32-bit numbers at byte offsets 16 and 20. Return `null` for anything that isn’t a PNG or is too short.">
+
+```js
+function pngSize(bytes) {
+  const dv = new DataView(bytes.buffer);
+  return { width: dv.getUint32(16, true), height: dv.getUint32(20, true) };
+}
+```
+
+```js
+function pngSize(bytes) {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || !sig.every((b, i) => bytes[i] === b)) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: dv.getUint32(16), height: dv.getUint32(20) };
+}
+```
+
+```js
+function fakePng(w, h) {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(16, w); dv.setUint32(20, h);
+  return b;
+}
+return [pngSize(fakePng(800, 600)), pngSize(fakePng(70000, 3)), pngSize(new TextEncoder().encode("GIF89a.................")), pngSize(new Uint8Array(4))];
+```
+
+</JsCh>
+
+<JsCh ask="Write `fitBytes(text, maxBytes)` that returns the longest start of `text` whose UTF-8 encoding is at most `maxBytes` bytes, without cutting a character (including emoji) in half. Use TextEncoder to measure.">
+
+```js
+function fitBytes(text, maxBytes) {
+  return text.slice(0, maxBytes);
+}
+```
+
+```js
+function fitBytes(text, maxBytes) {
+  const enc = new TextEncoder();
+  let out = "", used = 0;
+  for (const ch of text) {            // for...of walks whole characters
+    const size = enc.encode(ch).length;
+    if (used + size > maxBytes) break;
+    out += ch;
+    used += size;
+  }
+  return out;
+}
+```
+
+```js
+return [fitBytes("hello", 3), fitBytes("café", 4), fitBytes("café", 5), fitBytes("😀😀", 5), fitBytes("abc", 10)];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What can a Uint8Array element hold?", ["Any number", "Whole numbers 0 to 255", "One character of text", "−1 to 1"], 1, "Larger values wrap around, unless you use Uint8ClampedArray."],
+  ["Why use DataView to read a file format?", ["It's the only view that works", "It reads any type at any offset in the byte order you choose", "Typed arrays can't read files", "It decompresses data"], 1, "File formats often use big-endian numbers at odd offsets."],
+  ["How many bytes is \"😀\" in UTF-8?", ["1", "2", "4", "8"], 2, "Its string length is 2 (UTF-16 units), but it's 4 bytes in UTF-8."],
+  ["What does `subarray` give you?", ["A copy of part of the bytes", "A view of part of the same memory", "A string", "A new ArrayBuffer"], 1, "Changes through the subarray change the original; slice copies."],
+  ["What is base64 for?", ["Compressing data", "Encrypting data", "Writing bytes as safe text characters", "Counting bytes"], 2, "It makes data about a third larger, not smaller."],
+]} />
+
+## Exercises
+
+### 1. Image dimensions for any format
+Extend the file inspector to read the size of GIF images (width and height are little-endian 16-bit numbers at offsets 6 and 8) and, as a stretch, JPEG images (search for an SOF marker such as `FF C0`). Test with images from your computer.
+
+### 2. Make a WAV file
+Generate one second of a 440 Hz sine wave as 16-bit samples, write a WAV header with a DataView (the format is well documented), wrap it in a Blob with type `audio/wav`, and play it with an `<audio>` element using `URL.createObjectURL`.
+
+### 3. A hex viewer
+Build a page that shows any chosen file as a classic hex dump: offset, 16 bytes in hex, and the same bytes as printable characters (dots for the rest). Load the file in chunks with `file.slice` so huge files don't freeze the page.

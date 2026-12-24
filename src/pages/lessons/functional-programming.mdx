@@ -1,0 +1,295 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Functional programming"
+track: f
+module: f2
+meta: "about 50 minutes · pure functions and side effects · immutability · higher-order functions · composition and pipe · currying and partial application · point-free style · memoisation · when not to be functional · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Functional programming is a way of building programs out of small functions that take values and return new values, without changing anything along the way. JavaScript isn't a purely functional language, but its best features (first-class functions, closures, map and filter) come from that world. In this station you'll learn the core ideas and use them to clean up messy data with a pipeline of tiny functions."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f2-pipeline" wide caption="A functional pipeline: each step is a small pure function that takes a value and returns a new one. Composing them gives one function that cleans the data, and the original input is never changed." />
+
+## Pure functions
+
+A function is **pure** when:
+
+1. Its result depends **only on its arguments** (not on globals, the clock, random numbers or anything else that can change), and
+2. It has **no side effects**: it doesn't change its arguments, global variables, the page, a file or a database, and doesn't log or send anything.
+
+Pure functions are wonderfully easy to work with. You can test them with one line, run them as often as you like, cache their results, and understand them by reading them alone.
+
+<Js title="Pure and impure">
+
+```js
+// impure: depends on and changes outside state
+let total = 0;
+function addToTotal(x) { total += x; return total; }
+console.log(addToTotal(5), addToTotal(5)); // same input, different results
+
+// impure: changes its argument
+function addTax(cart) { cart.total *= 1.2; return cart; }
+const cart = { total: 100 };
+addTax(cart);
+console.log("caller's cart changed:", cart.total);
+
+// pure versions
+const add = (a, b) => a + b;
+const withTax = (cart) => ({ ...cart, total: cart.total * 1.2 });
+const original = { total: 100 };
+console.log(withTax(original).total, "and original stays", original.total);
+```
+
+</Js>
+
+A real program **must** have side effects: it shows things, saves things, sends things. The functional approach is to keep the core of your logic pure and push the side effects to the edges: read the input, run it through pure functions, then do the effects with the result. That's often called "functional core, imperative shell".
+
+## Immutability
+
+Instead of changing data, make a **new** value with the change. Spread syntax, `map`, `filter`, `toSorted` and `with` (station K1) make this natural:
+
+```js
+const user = { name: "Ada", tags: ["math"], address: { city: "London" } };
+
+const renamed  = { ...user, name: "Ada L." };                                 // change a field
+const tagged   = { ...user, tags: [...user.tags, "code"] };                   // add to an array
+const moved    = { ...user, address: { ...user.address, city: "Paris" } };    // change a nested field
+const untagged = { ...user, tags: user.tags.filter((t) => t !== "math") };    // remove from an array
+```
+
+Immutable updates make changes easy to track: if a value is a different object, something changed; if it's the same object, nothing did. That's how React decides what to re-render, and why undo is easy (keep the old values). Spreads are **shallow**, so update nested parts with nested spreads as above. `Object.freeze` stops accidental changes (shallowly), and libraries such as Immer let you write "mutating" code that produces immutable updates.
+
+## Higher-order functions
+
+Functions are values: you can pass them as arguments and return them from other functions. A function that takes or returns a function is a **higher-order function**. You've used many: `map`, `filter`, `reduce`, `sort`, `addEventListener`, `setTimeout`. Writing your own lets you capture patterns once:
+
+<Js title="Functions that make functions">
+
+```js
+// returns a new function: a closure remembers `n`
+const multiplyBy = (n) => (x) => x * n;
+const double = multiplyBy(2), triple = multiplyBy(3);
+console.log([1, 2, 3].map(double), [1, 2, 3].map(triple));
+
+// takes a function and returns an improved version of it
+function logged(fn) {
+  return (...args) => {
+    const result = fn(...args);
+    console.log(`${fn.name}(${args.join(", ")}) → ${result}`);
+    return result;
+  };
+}
+const area = logged(function area(w, h) { return w * h; });
+area(3, 4);
+
+// sorting by any key, in either direction
+const by = (key, dir = 1) => (a, b) => (a[key] > b[key] ? dir : a[key] < b[key] ? -dir : 0);
+const people = [{ name: "Grace", age: 85 }, { name: "Ada", age: 36 }, { name: "Linus", age: 54 }];
+console.log(people.toSorted(by("age")).map((p) => p.name), people.toSorted(by("name", -1)).map((p) => p.name));
+```
+
+</Js>
+
+## Composition and pipe
+
+**Composition** joins small functions into a bigger one: the output of each becomes the input of the next. Write it once as `pipe`, and building data transformations becomes like snapping blocks together:
+
+<Js title="A pipeline that cleans messy data">
+
+```js
+const pipe = (...fns) => (input) => fns.reduce((value, fn) => fn(value), input);
+
+const rows = [
+  "  ada lovelace , ada@example.com , 1815-12-10 ",
+  "grace hopper,GRACE@example.com,1906-12-09",
+  "   ",
+  "broken row without commas",
+  "alan turing , alan@example.com, 1912-06-23",
+];
+
+// small, pure, testable steps
+const nonBlank   = (lines) => lines.filter((l) => l.trim() !== "");
+const split      = (lines) => lines.map((l) => l.split(",").map((s) => s.trim()));
+const valid      = (rows) => rows.filter((r) => r.length === 3);
+const toObjects  = (rows) => rows.map(([name, email, born]) => ({ name, email, born }));
+const titleCase  = (s) => s.replace(/\b\w/g, (c) => c.toUpperCase());
+const tidy       = (people) => people.map((p) => ({ ...p, name: titleCase(p.name), email: p.email.toLowerCase() }));
+const oldestFirst = (people) => people.toSorted((a, b) => a.born.localeCompare(b.born));
+
+const clean = pipe(nonBlank, split, valid, toObjects, tidy, oldestFirst);
+console.table(clean(rows));
+console.log("input untouched:", rows.length, "rows");
+```
+
+</Js>
+
+Each step is trivial to test on its own, and reordering, adding or removing steps is a one-word change. `compose` is the same idea applied right to left (`compose(f, g)(x)` is `f(g(x))`); `pipe` reads in the order things happen, so it's usually clearer. A pipeline operator `|>` has been proposed for the language.
+
+## Currying and partial application
+
+**Partial application** fixes some arguments of a function now and supplies the rest later. **Currying** turns a function of several arguments into a chain of one-argument functions: `add(a, b)` becomes `add(a)(b)`. Both produce specialised functions that slot neatly into pipelines and array methods:
+
+<Js title="Partial application and currying">
+
+```js
+const partial = (fn, ...preset) => (...later) => fn(...preset, ...later);
+const greet = (greeting, name) => `${greeting}, ${name}!`;
+const hello = partial(greet, "Hello");
+console.log(["Ada", "Linus"].map(hello));
+console.log(greet.bind(null, "Hi")("Grace"));   // bind does partial application too
+
+function curry(fn) {
+  return function curried(...args) {
+    return args.length >= fn.length ? fn(...args) : (...more) => curried(...args, ...more);
+  };
+}
+const between = curry((min, max, x) => x >= min && x <= max);
+const isTeen = between(13, 19);
+console.log([9, 13, 16, 21].filter(isTeen));
+console.log(between(1)(10)(5), between(1, 10)(50));
+```
+
+</Js>
+
+## Point-free style and memoisation
+
+**Point-free** (or tacit) style passes functions directly instead of wrapping them: `names.map(titleCase)` rather than `names.map((n) => titleCase(n))`. It's tidy when the names are clear, but beware functions with extra parameters: `["1", "2", "3"].map(parseInt)` gives `[1, NaN, NaN]`, because `map` passes the index as `parseInt`'s second argument (the radix).
+
+Because pure functions always return the same result for the same arguments, you can **memoise** them: remember results and skip the work next time:
+
+<Js title="Memoising a slow pure function">
+
+```js
+function memoize(fn) {
+  const cache = new Map();
+  return (n) => {
+    if (!cache.has(n)) cache.set(n, fn(n));
+    return cache.get(n);
+  };
+}
+
+let calls = 0;
+const fib = memoize((n) => { calls++; return n < 2 ? n : fib(n - 1) + fib(n - 2); });
+console.log(fib(80), "with", calls, "real calls");   // without memo: billions
+console.log(["1", "2", "3"].map(parseInt), "vs", ["1", "2", "3"].map(Number));
+```
+
+</Js>
+
+## When not to be functional
+
+Functional style is a tool, not a religion. A plain `for` loop that pushes into an array is sometimes clearer than a `reduce` with a complicated accumulator, and much faster for huge data. Creating new objects in a hot loop that runs millions of times can be slow. Deeply curried, point-free code can become a puzzle for your teammates. Use the ideas where they make code clearer (pure helpers, immutable updates, small composable steps) and don't contort code to avoid every mutation.
+
+<Callout kind="deep" title="Further down the road">
+Languages such as Haskell, Elm, Clojure and F# take these ideas much further, and libraries such as Ramda and fp-ts bring more of them to JavaScript. Concepts you'll meet: functors and monads (things you can `map` over, such as arrays and promises), algebraic data types, and persistent data structures.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `pipe(...fns)` that returns a function which passes its input through each function from left to right, and `compose(...fns)` that does the same from right to left. With no functions, both should return the input unchanged.">
+
+```js
+const pipe = (...fns) => (x) => fns[0](x);
+const compose = (...fns) => (x) => fns[0](x);
+```
+
+```js
+const pipe = (...fns) => (x) => fns.reduce((v, f) => f(v), x);
+const compose = (...fns) => (x) => fns.reduceRight((v, f) => f(v), x);
+```
+
+```js
+const inc = (x) => x + 1, dbl = (x) => x * 2, str = (x) => `[${x}]`;
+return [pipe(inc, dbl, str)(5), compose(str, dbl, inc)(5), compose(inc, dbl)(5), pipe()(42), compose()("same")];
+```
+
+</JsCh>
+
+<JsCh ask="Without changing `state`, write `addTodo(state, text)` returning a new state with a todo ``{ id, text, done: false }`` appended (id = `state.nextId`) and `nextId` increased, and `toggle(state, id)` returning a new state where that todo’s `done` is flipped. Todos you didn’t change must be the very same objects as before.">
+
+```js
+function addTodo(state, text) {
+  state.todos.push({ id: state.nextId, text, done: false });
+  state.nextId++;
+  return state;
+}
+function toggle(state, id) {
+  const t = state.todos.find((t) => t.id === id);
+  t.done = !t.done;
+  return state;
+}
+```
+
+```js
+function addTodo(state, text) {
+  return { ...state, todos: [...state.todos, { id: state.nextId, text, done: false }], nextId: state.nextId + 1 };
+}
+function toggle(state, id) {
+  return { ...state, todos: state.todos.map((t) => (t.id === id ? { ...t, done: !t.done } : t)) };
+}
+```
+
+```js
+const s0 = Object.freeze({ nextId: 1, todos: Object.freeze([]) });
+let s1, s2, s3, err = null;
+try {
+  s1 = addTodo(s0, "write tests");
+  s2 = addTodo(s1, "fix bug");
+  s3 = toggle(s2, 1);
+} catch (e) { err = e.name; }
+if (err) return err;
+return [s3.todos, s3.nextId, s0.todos.length, s3.todos[1] === s2.todos[1], s3.todos[0] === s2.todos[0]];
+```
+
+</JsCh>
+
+<JsCh ask="Write `curry(fn)` that lets a function of `fn.length` arguments be called with its arguments one at a time or in any groups, calling `fn` once it has them all.">
+
+```js
+function curry(fn) {
+  return (a) => (b) => fn(a, b);
+}
+```
+
+```js
+function curry(fn) {
+  return function curried(...args) {
+    return args.length >= fn.length ? fn(...args) : (...more) => curried(...args, ...more);
+  };
+}
+```
+
+```js
+const vol = curry((l, w, h) => l * w * h);
+const add = curry((a, b) => a + b);
+return [vol(2)(3)(4), vol(2, 3)(4), vol(2)(3, 4), vol(2, 3, 4), [1, 2, 3].map(add(10))];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which function is pure?", ["(x) => { console.log(x); return x; }", "(x) => x * 2", "(x) => x + Math.random()", "(x) => { total += x; }"], 1, "Same input, same output, and nothing else happens."],
+  ["How do you add a tag to `user.tags` immutably?", ["user.tags.push(t)", "{ ...user, tags: [...user.tags, t] }", "user.tags = t", "Object.freeze(user)"], 1, "Make new objects and arrays rather than changing the old ones."],
+  ["What does `pipe(f, g, h)(x)` compute?", ["f(g(h(x)))", "h(g(f(x)))", "f(x) + g(x) + h(x)", "[f(x), g(x), h(x)]"], 1, "pipe runs left to right; compose right to left."],
+  ["Why does `[\"1\",\"2\",\"3\"].map(parseInt)` give `[1, NaN, NaN]`?", ["parseInt is broken", "map passes the index as parseInt's radix argument", "The strings are invalid", "map skips items"], 1, "Point-free style can pass arguments you didn't intend."],
+  ["Why can you safely memoise a pure function?", ["It's always fast", "It always returns the same result for the same arguments", "It never takes arguments", "Memoising works on any function"], 1, "Caching an impure function would return stale results."],
+]} />
+
+## Exercises
+
+### 1. Refactor to a pipeline
+Take a long function that processes data in one big loop (for example, a function that reads CSV text, skips bad lines, converts types, filters and totals). Split it into five or more small pure functions, combine them with `pipe`, and write a one-line test for each.
+
+### 2. Undo with immutable state
+Build a small drawing or list app whose whole state is one immutable object. Keep an array of past states; Undo goes back one, Redo goes forward. Notice how little code it takes when nothing is ever mutated.
+
+### 3. Measure the cost
+Compare a `for` loop that pushes into one array with a `map().filter().reduce()` chain, and with an immutable `reduce` that spreads into a new array every step, on 1,000,000 items. Time each and explain the results.

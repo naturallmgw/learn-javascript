@@ -1,0 +1,321 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Proxy and Reflect"
+track: f
+module: f3
+meta: "about 45 minutes · what a proxy is · traps: get, set, has, deleteProperty and more · Reflect · validation · default values · observable objects · revocable proxies · how frameworks use proxies for reactivity · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "A Proxy lets you wrap an object and decide what happens when anyone reads it, writes to it, deletes from it or checks it. That sounds like a curiosity, but it's the engine behind Vue's reactivity, MobX, Immer and many testing tools. In this station you'll write proxies that validate data, supply defaults and report every change."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f3-proxy" wide caption="A proxy sits between your code and a target object. Every operation goes to the proxy's handler first; a trap can change, check, log or block it, and usually passes it on to the target with the matching Reflect method." />
+
+## Making a proxy
+
+`new Proxy(target, handler)` creates an object that looks like `target` but sends every operation through `handler`. Each handler method is a **trap** named after the operation it intercepts. An empty handler just forwards everything:
+
+<Js title="A logging proxy">
+
+```js
+const target = { name: "Ada", age: 36 };
+
+const handler = {
+  get(target, key, receiver) {
+    console.log(`get ${String(key)}`);
+    return Reflect.get(target, key, receiver);
+  },
+  set(target, key, value, receiver) {
+    console.log(`set ${String(key)} = ${JSON.stringify(value)}`);
+    return Reflect.set(target, key, value, receiver);
+  },
+};
+
+const user = new Proxy(target, handler);
+user.age;              // get age
+user.age = 37;         // set age = 37
+user.city = "London";  // set city = "London"
+console.log("the target was really changed:", target);
+console.log("they look alike but aren't the same object:", user !== target);
+```
+
+</Js>
+
+The main traps, and what triggers them:
+
+| Trap | Triggered by |
+| --- | --- |
+| `get` | reading `obj.x` or `obj[k]` |
+| `set` | `obj.x = v` |
+| `has` | `"x" in obj` |
+| `deleteProperty` | `delete obj.x` |
+| `ownKeys` | `Object.keys`, `for...in`, `JSON.stringify` |
+| `getOwnPropertyDescriptor`, `defineProperty` | descriptor operations |
+| `apply` | calling a proxied function |
+| `construct` | `new` on a proxied class or function |
+
+## Reflect
+
+**`Reflect`** is a built-in object with one method for each trap, doing exactly the default behaviour: `Reflect.get`, `Reflect.set`, `Reflect.has`, `Reflect.deleteProperty`, `Reflect.ownKeys` and so on. Inside a trap, finish with the matching `Reflect` call to get correct default behaviour, including passing `receiver` so getters and inheritance work properly. Reflect methods also report success with `true` or `false` rather than throwing, which is what traps such as `set` must return. (A `set` trap returning `false` makes the assignment throw a `TypeError` in strict mode.)
+
+`Reflect.ownKeys(obj)` is useful on its own: it lists every own key, including non-enumerable ones and symbols, which `Object.keys` doesn't.
+
+## Validation
+
+A `set` trap can check every value before it's stored, which makes invalid states impossible rather than just unlikely:
+
+<Js title="An object that rejects bad data">
+
+```js
+function validated(target, rules) {
+  return new Proxy(target, {
+    set(obj, key, value, receiver) {
+      const rule = rules[key];
+      if (!rule) throw new TypeError(`Unknown field "${key}"`);
+      if (!rule.check(value)) throw new RangeError(`${key}: ${rule.message}`);
+      return Reflect.set(obj, key, value, receiver);
+    },
+  });
+}
+
+const product = validated({}, {
+  name: { check: (v) => typeof v === "string" && v.trim() !== "", message: "must be a non-empty string" },
+  price: { check: (v) => Number.isFinite(v) && v >= 0, message: "must be a number of 0 or more" },
+});
+
+product.name = "Desk lamp";
+product.price = 24.5;
+for (const [key, value] of [["price", -3], ["colour", "red"], ["name", "   "]]) {
+  try { product[key] = value; } catch (e) { console.log(e.name + ":", e.message); }
+}
+console.log({ ...product });
+```
+
+</Js>
+
+## Default values and other tricks
+
+A `get` trap can answer for properties that don't exist. Here's an object that never returns `undefined`, and an array that accepts negative indexes like Python's:
+
+<Js title="Defaults and negative indexes">
+
+```js
+const withDefault = (obj, fallback) =>
+  new Proxy(obj, { get: (o, k, r) => (k in o ? Reflect.get(o, k, r) : fallback) });
+
+const counts = withDefault({}, 0);
+for (const word of "the cat and the hat and the bat".split(" ")) counts[word] += 1;
+console.log(counts.the, counts.and, counts.dog, JSON.stringify(counts));
+
+const pyList = (arr) => new Proxy(arr, {
+  get(a, k, r) {
+    if (typeof k === "string" && /^-\d+$/.test(k)) k = String(a.length + Number(k));
+    return Reflect.get(a, k, r);
+  },
+});
+const letters = pyList(["a", "b", "c", "d"]);
+console.log(letters[-1], letters[-2], letters[0], letters.length);
+```
+
+</Js>
+
+Note that property keys always arrive at a trap as **strings** (or symbols), even `letters[-1]`, which arrives as `"-1"`.
+
+## Observable objects
+
+A proxy can tell you **whenever an object changes**, which is the heart of reactive frameworks. Here's a small version that also watches nested objects, by wrapping them in proxies of their own when they're read:
+
+<Js title="An object that tells you when it changes">
+
+```js
+function observe(target, onChange, path = []) {
+  return new Proxy(target, {
+    get(obj, key, receiver) {
+      const value = Reflect.get(obj, key, receiver);
+      return value && typeof value === "object" ? observe(value, onChange, [...path, key]) : value;
+    },
+    set(obj, key, value, receiver) {
+      const old = obj[key];
+      const ok = Reflect.set(obj, key, value, receiver);
+      if (old !== value) onChange([...path, key].join("."), old, value);
+      return ok;
+    },
+    deleteProperty(obj, key) {
+      const old = obj[key];
+      const ok = Reflect.deleteProperty(obj, key);
+      onChange([...path, key].join("."), old, undefined);
+      return ok;
+    },
+  });
+}
+
+const state = observe({ user: { name: "Ada" }, cart: [] }, (path, from, to) =>
+  console.log(`changed ${path}: ${JSON.stringify(from)} → ${JSON.stringify(to)}`));
+
+state.user.name = "Grace";
+state.cart.push("book");        // push sets index 0, then length (already 1, so no report)
+state.theme = "dark";
+state.theme = "dark";           // same value: no report
+delete state.theme;
+```
+
+</Js>
+
+This is how **Vue 3** works: `reactive()` returns a proxy; during rendering, `get` traps record which properties a component read; later, a `set` on one of those properties schedules that component to re-render. **MobX** and **Solid**'s stores use the same idea, and **Immer** uses proxies to record "mutations" to a draft and turn them into an immutable copy.
+
+## Revocable proxies and limits
+
+`Proxy.revocable(target, handler)` returns `{ proxy, revoke }`; after `revoke()`, any use of the proxy throws. That's handy for handing out temporary access to an object.
+
+Some things to know:
+
+- Proxies add a cost to every operation. That's fine for application state, not for an inner loop running millions of times.
+- A proxy is a different object from its target: `proxy === target` is false, and code holding the raw target bypasses the traps.
+- Some built-in objects (`Map`, `Set`, `Date`, DOM elements) keep their data in internal slots, so calling their methods through a proxy fails unless the trap binds them to the target.
+- There are **invariants** the engine enforces, such as not reporting a non-configurable property as missing.
+
+<Js title="Revoking access">
+
+```js
+const { proxy: guestView, revoke } = Proxy.revocable({ plan: "pro", seats: 5 }, {
+  set() { throw new TypeError("read only"); },
+});
+console.log(guestView.plan);
+try { guestView.seats = 99; } catch (e) { console.log(e.message); }
+revoke();
+try { guestView.plan; } catch (e) { console.log("after revoke:", e.name, "-", e.message.slice(0, 40)); }
+
+const m = new Proxy(new Map([["a", 1]]), {});
+try { m.get("a"); } catch (e) { console.log("Map through a plain proxy:", e.name); }
+```
+
+</Js>
+
+<Callout kind="note" title="Before proxies">
+Older libraries made objects reactive with getters and setters from `Object.defineProperty`. That couldn't notice **new** properties or array index changes, which is why Vue 2 needed `Vue.set`. Proxies fixed both, because a trap sees every property, existing or not.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `readOnly(obj)` returning a proxy that allows reading but makes any assignment or delete throw a `TypeError` with the message `read only: ` followed by the property name, and leaves `obj` unchanged.">
+
+```js
+function readOnly(obj) {
+  return new Proxy(obj, {
+    set(o, key) { throw new TypeError("read only: " + key); },
+  });
+}
+```
+
+```js
+function readOnly(obj) {
+  return new Proxy(obj, {
+    set(o, key) { throw new TypeError("read only: " + String(key)); },
+    deleteProperty(o, key) { throw new TypeError("read only: " + String(key)); },
+  });
+}
+```
+
+```js
+const base = { a: 1, b: { c: 2 } };
+const r = readOnly(base);
+const out = [r.a, r.b.c];
+try { r.a = 5; } catch (e) { out.push(e.message); }
+try { delete r.b; } catch (e) { out.push(e.message); }
+out.push(base);
+return out;
+```
+
+</JsCh>
+
+<JsCh ask="Write `tracked(obj)` returning ``{ proxy, reads }`` where `reads` is a Set that collects the name of every property read through the proxy (only string keys). This is how reactive frameworks discover what a component depends on.">
+
+```js
+function tracked(obj) {
+  const reads = new Set();
+  return { proxy: obj, reads };
+}
+```
+
+```js
+function tracked(obj) {
+  const reads = new Set();
+  const proxy = new Proxy(obj, {
+    get(o, key, receiver) {
+      if (typeof key === "string") reads.add(key);
+      return Reflect.get(o, key, receiver);
+    },
+  });
+  return { proxy, reads };
+}
+```
+
+```js
+const { proxy, reads } = tracked({ first: "Ada", last: "Lovelace", age: 36, city: "London" });
+const render = (p) => `${p.first} ${p.last}${p.age > 30 ? " (30+)" : ""}`;
+const text = render(proxy);
+return [text, [...reads]];
+```
+
+</JsCh>
+
+<JsCh ask="Write `caseInsensitive(obj)` returning a proxy where reading, writing, `in` and `delete` all ignore the case of string keys: store and look up every key in lower case.">
+
+```js
+function caseInsensitive(obj) {
+  return new Proxy(obj, {
+    get: (o, k) => o[k.toLowerCase()],
+  });
+}
+```
+
+```js
+function caseInsensitive(obj) {
+  const low = (k) => (typeof k === "string" ? k.toLowerCase() : k);
+  const store = {};
+  for (const [k, v] of Object.entries(obj)) store[low(k)] = v;
+  return new Proxy(store, {
+    get: (o, k, r) => Reflect.get(o, low(k), r),
+    set: (o, k, v, r) => Reflect.set(o, low(k), v, r),
+    has: (o, k) => Reflect.has(o, low(k)),
+    deleteProperty: (o, k) => Reflect.deleteProperty(o, low(k)),
+  });
+}
+```
+
+```js
+const h = caseInsensitive({ "Content-Type": "text/html" });
+h["X-Request-ID"] = "42";
+const out = [h["content-type"], h.CONTENT_TYPE === undefined, h["x-request-id"], "CONTENT-TYPE" in h];
+delete h["Content-type"];
+out.push("content-type" in h, Object.keys(h));
+return out;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which trap runs for `\"name\" in obj`?", ["get", "has", "ownKeys", "apply"], 1, "has intercepts the in operator."],
+  ["Why finish a trap with `Reflect.set(target, key, value, receiver)`?", ["It's faster than nothing", "It performs the default behaviour correctly, including getters and inheritance", "Traps must call Reflect", "It logs the change"], 1, "Reflect has a method matching each trap."],
+  ["What type does `key` have in a get trap for `arr[-1]`?", ["number", "string", "symbol", "bigint"], 1, "Property keys are always strings or symbols."],
+  ["How does Vue 3 know which components to update when data changes?", ["It re-renders everything every frame", "Proxy get traps record what each component read; set traps trigger updates", "It polls the data", "It compares the whole DOM"], 1, "That's dependency tracking with proxies."],
+  ["Why does `new Proxy(new Map(), {}).get(\"a\")` throw?", ["Maps can't be proxied at all", "Map methods need the real Map as this, and get the proxy instead", "get is a reserved word", "The Map is empty"], 1, "Bind the method to the target inside a get trap to fix it."],
+]} />
+
+## Exercises
+
+### 1. A tiny reactive system
+Combine `observe` from this page with a render function: whenever the state changes, re-render a counter and a to-do list in a page lab. Batch several changes in one task into a single re-render with `queueMicrotask`.
+
+### 2. Function timing
+Use an `apply` trap to wrap any function so that every call logs its arguments, result and how long it took. Wrap a slow recursive function and see the calls.
+
+### 3. Mock objects for tests
+Write `mock()` returning a proxy where reading any property gives a spy function (station P5) that records its calls, so `api.users.get(1)` works on an object you never defined. Check afterwards which methods were called with what.

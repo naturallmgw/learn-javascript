@@ -1,0 +1,271 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Modern JavaScript"
+track: f
+module: f1
+meta: "about 50 minutes · how JavaScript evolves · optional chaining and ?? · logical assignment · at() and Object.hasOwn · structuredClone · toSorted and the copying array methods · Object.groupBy · Set methods · iterator helpers · Promise.withResolvers · the RegExp v flag · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript gets a new edition every year, and the small additions add up: code that needed a library or ten lines in 2015 is now one readable line. Welcome to the Pink line, for going deeper. This first station is a tour of the modern features worth using every day, and ends with modernising a piece of old-style code."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f1-editions" wide caption="Since the big 2015 edition, JavaScript has grown in small yearly steps, each decided by the TC39 committee and finished every June." />
+
+## How JavaScript evolves
+
+The language is defined by the **ECMAScript** specification, maintained by a committee called **TC39** with members from browser makers, companies and the community. New features go through **stages 0 to 4**; once a proposal reaches stage 4 it's included in the next June's edition. By then browsers have usually shipped it already.
+
+You've met the ES2015 features throughout this course (`let`, `const`, arrow functions, classes, destructuring, modules, promises), plus `async`/`await` (2017) and the spread and rest syntax for objects (2018). This station collects the later, smaller ones. They're all supported in current browsers and Node.js; for old browsers a build tool can translate syntax, and a **polyfill** can add missing functions.
+
+## Safer access: ?., ?? and logical assignment
+
+**Optional chaining** `?.` stops and gives `undefined` instead of throwing when the thing on its left is `null` or `undefined`. It works for properties, brackets and calls. **Nullish coalescing** `??` gives a fallback only for `null` and `undefined`, unlike `||`, which also replaces `0`, `""` and `false`. The **logical assignment** operators `??=`, `||=` and `&&=` combine those with assignment.
+
+<Js title="?., ?? and ??=">
+
+```js
+const order = { id: 7, customer: { name: "Ada" }, discount: 0 };
+
+// optional chaining
+console.log(order.customer?.address?.city);      // undefined, no error
+console.log(order.notes?.[0]);                   // undefined
+console.log(order.customer.greet?.());           // undefined: no such method, no call
+
+// ?? keeps 0, "" and false; || doesn't
+console.log("discount with ||:", order.discount || 10);  // 10: wrong!
+console.log("discount with ??:", order.discount ?? 10);  // 0: right
+
+// logical assignment
+const settings = { theme: "", volume: 0 };
+settings.theme ||= "light";   // "" is falsy, so it's replaced
+settings.volume ??= 50;       // 0 isn't null/undefined, so it stays
+settings.lang ??= "en";       // missing, so it's set
+console.log(settings);
+
+const cache = {};
+(cache.users ??= []).push("Ada"); // create the array the first time
+console.log(cache);
+```
+
+</Js>
+
+## Small helpers that replace old idioms
+
+<Js title="at, hasOwn, structuredClone and friends">
+
+```js
+const list = ["a", "b", "c", "d"];
+console.log(list.at(-1), "instead of", list[list.length - 1]);   // ES2022
+console.log("hello".at(-2));
+
+const obj = Object.create({ inherited: true });
+obj.own = 1;
+console.log(Object.hasOwn(obj, "own"), Object.hasOwn(obj, "inherited")); // ES2022
+// instead of Object.prototype.hasOwnProperty.call(obj, "own")
+
+const deep = { when: new Date(0), tags: new Set(["x"]), nested: { list: [1, 2] } };
+const copy = structuredClone(deep);                // ES2022-era browser API: a real deep copy
+copy.nested.list.push(3);
+console.log(deep.nested.list, copy.tags instanceof Set, copy.when instanceof Date);
+
+console.log("a-b-a".replaceAll("a", "o"));         // ES2021
+console.log([3, [4, [5]]].flat(Infinity));         // ES2019
+console.log(Object.fromEntries([["x", 1], ["y", 2]])); // ES2019
+console.log(1_000_000 + 0.000_5);                   // numeric separators, ES2021
+console.log(10n ** 20n);                            // BigInt, ES2020
+```
+
+</Js>
+
+## Arrays without mutation
+
+`sort`, `reverse` and `splice` change the array in place, which surprises people and breaks code that expects data to stay the same (state in React, for example). ES2023 added copying versions: `toSorted`, `toReversed`, `toSpliced` and `with(index, value)`. ES2023 also added `findLast` and `findLastIndex`.
+
+<Js title="The copying array methods">
+
+```js
+const scores = [40, 100, 1, 5, 25];
+
+const sorted = scores.toSorted((a, b) => a - b);
+const reversed = scores.toReversed();
+const withFix = scores.with(2, 99);            // replace index 2
+const removed = scores.toSpliced(1, 2);        // remove two items from index 1
+
+console.log("original untouched:", scores);
+console.log({ sorted, reversed, withFix, removed });
+console.log("last above 30:", scores.findLast((s) => s > 30), "at", scores.findLastIndex((s) => s > 30));
+```
+
+</Js>
+
+## Grouping, Set methods and iterator helpers
+
+Some of the newest additions (2024 and 2025) replace code everyone used to write by hand:
+
+- **`Object.groupBy(items, fn)`** and **`Map.groupBy`** split a list into groups by a key.
+- **Set methods**: `union`, `intersection`, `difference`, `symmetricDifference`, `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`.
+- **Iterator helpers**: `map`, `filter`, `take`, `drop`, `flatMap`, `reduce`, `toArray` and more, directly on iterators. Unlike array methods they're **lazy**: they process one item at a time, so they work on huge or endless sequences (station B11).
+
+<Js title="groupBy, Set methods, iterator helpers">
+
+```js
+const orders = [
+  { id: 1, status: "paid", total: 30 }, { id: 2, status: "open", total: 12 },
+  { id: 3, status: "paid", total: 55 }, { id: 4, status: "refunded", total: 8 },
+];
+const byStatus = Object.groupBy(orders, (o) => o.status);
+console.log(Object.keys(byStatus), byStatus.paid.map((o) => o.id));
+
+const frontEnd = new Set(["js", "css", "html", "ts"]);
+const backEnd = new Set(["js", "ts", "sql", "go"]);
+console.log("both:", frontEnd.intersection(backEnd));
+console.log("either:", frontEnd.union(backEnd).size, "skills");
+console.log("front only:", frontEnd.difference(backEnd));
+
+function* naturals() { let n = 1; while (true) yield n++; }   // endless!
+const firstSquaresOfOdds = naturals().filter((n) => n % 2).map((n) => n * n).take(5).toArray();
+console.log(firstSquaresOfOdds);
+```
+
+</Js>
+
+`Array.fromAsync` (ES2024) does for async iterables what `Array.from` does for ordinary ones.
+
+## Promise.withResolvers and other async helpers
+
+`Promise.withResolvers()` (ES2024) returns a promise together with its `resolve` and `reject` functions, replacing the awkward "let resolve; new Promise(r => resolve = r)" pattern when you need to settle a promise from outside, such as from an event handler. Also worth knowing: `Promise.allSettled` (2020), `Promise.any` (2021), top-level `await` in modules (2022), and `Error`'s `cause` option (2022).
+
+<Js title="withResolvers and error causes">
+
+```js
+function nextMessage(target) {
+  const { promise, resolve } = Promise.withResolvers();
+  target.addEventListener("message", (e) => resolve(e.data), { once: true });
+  return promise;
+}
+const bus = new EventTarget();
+setTimeout(() => bus.dispatchEvent(Object.assign(new Event("message"), { data: "hello" })), 50);
+console.log("got:", await nextMessage(bus));
+
+try {
+  try { JSON.parse("{oops"); }
+  catch (err) { throw new Error("Couldn't load settings", { cause: err }); }
+} catch (e) {
+  console.log(e.message, "← caused by:", e.cause.name);
+}
+```
+
+</Js>
+
+## Newer regular expression features
+
+Regular expressions (station B14) gained **named groups** (`(?<year>\d{4})`), **lookbehind** (`(?<=€)\d+`), the **`s`** flag (dot matches newlines), **`matchAll`**, the **`d`** flag for match positions, and in ES2024 the **`v`** flag, which adds set operations and properties of strings inside character classes, such as `[\p{L}--[a-z]]` for "letters except a to z". ES2025 added `RegExp.escape(text)` for safely putting user text into a pattern, and duplicate named groups in alternatives.
+
+<Callout kind="note" title="Coming next">
+Proposals well on their way include **Temporal** (a proper date and time API, already shipping in some browsers; station B13), decorators, explicit resource management with `using`, and import attributes for JSON modules. Check a feature's support on MDN or caniuse.com before relying on it, and use feature detection: `if ("groupBy" in Object) …`.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Modernise `cityOf(user)`: return the user’s address city, or `unknown` if the user, the address or the city is missing (null or undefined). An empty-string city should be kept, not replaced. Use `?.` and `??`.">
+
+```js
+function cityOf(user) {
+  return (user && user.address && user.address.city) || "unknown";
+}
+```
+
+```js
+function cityOf(user) {
+  return user?.address?.city ?? "unknown";
+}
+```
+
+```js
+return [cityOf({ address: { city: "Dhaka" } }), cityOf({ address: {} }), cityOf(null), cityOf({ address: { city: "" } }), cityOf({})];
+```
+
+</JsCh>
+
+<JsCh ask="Write `report(orders)` without changing `orders`: return ``{ newestFirst, byStatus, last }`` where `newestFirst` is a copy sorted by `date` (strings like `2026-12-01`, newest first), `byStatus` is an object grouping the order ids by status, and `last` is the id of the last order in the original list with a total over 50.">
+
+```js
+function report(orders) {
+  const newestFirst = orders.sort((a, b) => b.date.localeCompare(a.date));
+  return { newestFirst, byStatus: {}, last: orders[orders.length - 1].id };
+}
+```
+
+```js
+function report(orders) {
+  const newestFirst = orders.toSorted((a, b) => b.date.localeCompare(a.date));
+  const groups = Object.groupBy(orders, (o) => o.status);
+  const byStatus = Object.fromEntries(Object.entries(groups).map(([k, list]) => [k, list.map((o) => o.id)]));
+  const last = orders.findLast((o) => o.total > 50)?.id;
+  return { newestFirst: newestFirst.map((o) => o.id), byStatus, last };
+}
+```
+
+```js
+const orders = [
+  { id: "a", date: "2026-11-02", status: "paid", total: 80 },
+  { id: "b", date: "2026-12-10", status: "open", total: 20 },
+  { id: "c", date: "2026-10-05", status: "paid", total: 65 },
+  { id: "d", date: "2026-12-01", status: "refunded", total: 10 },
+];
+const before = JSON.stringify(orders);
+const r = report(orders);
+const ids = (x) => Array.isArray(x) ? x.map((o) => (typeof o === "string" ? o : o.id)) : x;
+return [ids(r.newestFirst), r.byStatus, r.last, JSON.stringify(orders) === before];
+```
+
+</JsCh>
+
+<JsCh ask="Write `firstPrimes(n)` that returns the first `n` prime numbers by chaining iterator helpers (`filter`, `take`, `toArray`) on an endless generator of numbers from 2 upwards, rather than guessing how big an array to make.">
+
+```js
+function firstPrimes(n) {
+  const isPrime = (k) => { for (let d = 2; d * d <= k; d++) if (k % d === 0) return false; return k > 1; };
+  return Array.from({ length: n * 2 }, (_, i) => i + 2).filter(isPrime);
+}
+```
+
+```js
+function firstPrimes(n) {
+  const isPrime = (k) => { for (let d = 2; d * d <= k; d++) if (k % d === 0) return false; return k > 1; };
+  function* from2() { for (let k = 2; ; k++) yield k; }
+  return from2().filter(isPrime).take(n).toArray();
+}
+```
+
+```js
+return [firstPrimes(10), firstPrimes(1), firstPrimes(25).at(-1)];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is `0 ?? 5`?", ["5", "0", "undefined", "An error"], 1, "?? only replaces null and undefined."],
+  ["What does `user.profile?.name` give when profile is undefined?", ["An error", "undefined", "null", "\"\""], 1, "Optional chaining stops and returns undefined."],
+  ["How does `toSorted` differ from `sort`?", ["It's faster", "It returns a sorted copy and leaves the original alone", "It sorts strings only", "It sorts in reverse"], 1, "sort changes the array in place."],
+  ["Why are iterator helpers such as `.take(5)` useful on generators?", ["They're shorter than for loops", "They're lazy, so they work on endless sequences", "They run in parallel", "They return arrays immediately"], 1, "Only as many items as needed are produced."],
+  ["What does `settings.lang ??= \"en\"` do?", ["Always sets lang to \"en\"", "Sets lang only if it's null or undefined", "Compares lang with \"en\"", "Deletes lang"], 1, "Logical assignment only assigns when needed."],
+]} />
+
+## Exercises
+
+### 1. Modernise an old piece of ES5 code
+Find (or write) an old-style function using `var`, `function` callbacks, `arguments`, `apply`, string concatenation, `hasOwnProperty` and manual null checks. Rewrite it with `const`, arrow functions, rest parameters, template literals, destructuring, `?.`, `??` and `Object.hasOwn`. Check with tests that it behaves the same.
+
+### 2. Feature detection
+Write a page that checks for ten modern features (for example `Object.groupBy`, `Set.prototype.union`, `Iterator.prototype.take`, `Promise.withResolvers`, `structuredClone`, `Array.prototype.toSorted`, `RegExp.escape`, `Temporal`) and shows a green or red badge for each. Open it in two browsers and compare.
+
+### 3. Read a proposal
+Pick a stage 2 or stage 3 proposal from the TC39 proposals repository on GitHub. Read its README, write a short example of what code would look like with it, and explain which problem it solves.

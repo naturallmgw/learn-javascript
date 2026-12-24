@@ -1,0 +1,374 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Design patterns"
+track: f
+module: f7
+meta: "about 55 minutes · what patterns are for · module and factory · singleton · observer and pub/sub · strategy · decorator · command and undo · dependency injection · state machines · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Design patterns are named solutions to problems that keep coming up: notifying many parts of an app when something changes, swapping one algorithm for another, undoing an action. Knowing them gives you a vocabulary for talking about code and a box of proven shapes to reach for. In this station you'll meet the patterns JavaScript developers actually use, written the JavaScript way, and build an undo and redo system."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f7-patterns" wide caption="Two patterns you'll meet everywhere. With the observer pattern, a store announces changes and any number of subscribers react without knowing about each other. With the command pattern, every action becomes an object that knows how to do and undo itself, which makes undo and redo simple." />
+
+## What patterns are for
+
+The classic book *Design Patterns* (1994, by the "Gang of Four") catalogued 23 patterns for object-oriented languages like C++ and Java. Many exist there to work around missing features; in JavaScript, with first-class functions, closures and modules, some shrink to a few lines or disappear. Treat patterns as a **shared vocabulary** ("this is an observer", "use a strategy here") rather than recipes to apply everywhere. The best code uses a pattern because a problem called for it, not to show it off.
+
+## Module and factory
+
+The **module pattern** hides private state and exposes a small public interface. Today an ES module file does this naturally (station P1); inside a file, a closure does the same. A **factory** is a function that creates and returns objects, so callers don't need `new`, can't forget it, and the factory can choose what to build:
+
+<Js title="A factory with private state">
+
+```js
+function createCounter({ start = 0, step = 1 } = {}) {
+  let count = start;                         // private: only these functions can see it
+  return {
+    next: () => (count += step),
+    reset: () => (count = start),
+    get value() { return count; },
+  };
+}
+
+const visits = createCounter();
+const evens = createCounter({ start: 0, step: 2 });
+visits.next(); visits.next();
+evens.next(); evens.next(); evens.next();
+console.log(visits.value, evens.value, "| private?", visits.count);
+
+// a factory can decide which kind of object to make
+function createShape(spec) {
+  switch (spec.type) {
+    case "circle": return { ...spec, area: () => Math.PI * spec.r ** 2 };
+    case "rect": return { ...spec, area: () => spec.w * spec.h };
+    default: throw new Error(`Unknown shape ${spec.type}`);
+  }
+}
+console.log([{ type: "circle", r: 1 }, { type: "rect", w: 2, h: 3 }].map(createShape).map((s) => s.area().toFixed(2)));
+```
+
+</Js>
+
+## Singleton
+
+A **singleton** is a thing there's only one of: a settings object, a connection pool, a logger. In JavaScript you get one for free: a module runs once, so whatever it exports is shared by everyone who imports it (station P1). Use singletons sparingly. Hidden global state makes code harder to test, because every test shares it; passing the object in (dependency injection, below) is often better.
+
+```js
+// settings.js: every importer gets the same object
+export const settings = { theme: "light", language: "en" };
+```
+
+## Observer and pub/sub
+
+The **observer** pattern lets an object (the **subject**) notify any number of **observers** when something happens, without knowing who they are. You've used it constantly: `addEventListener` is the observer pattern, and so are Node's `EventEmitter`, RxJS observables and every state store. **Publish/subscribe** (pub/sub) is the variant where publishers and subscribers communicate through a separate **event bus** by named topics, so they don't even know about each other's objects.
+
+<Js title="A store that subscribers can watch">
+
+```js
+function createStore(initial) {
+  let state = initial;
+  const listeners = new Set();
+  return {
+    getState: () => state,
+    setState(update) {
+      state = { ...state, ...update };
+      for (const fn of listeners) fn(state);
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);         // return an "unsubscribe" function
+    },
+  };
+}
+
+const store = createStore({ items: 0, user: "Ada" });
+const stopBadge = store.subscribe((s) => console.log("cart badge shows", s.items));
+store.subscribe((s) => console.log("saving to storage:", JSON.stringify(s)));
+
+store.setState({ items: 1 });
+stopBadge();                                     // this subscriber leaves
+store.setState({ items: 2 });
+```
+
+</Js>
+
+Returning an unsubscribe function is an important detail: forgetting to unsubscribe is a classic memory leak (station K5).
+
+## Strategy
+
+The **strategy** pattern makes a family of algorithms interchangeable, so you can pick one at run time. In JavaScript, a strategy is usually just a **function** (or an object of functions) passed in or looked up by name, which replaces long `if`/`switch` chains:
+
+<Js title="Interchangeable strategies">
+
+```js
+const shipping = {
+  standard: (order) => (order.total >= 50 ? 0 : 4.99),
+  express: (order) => 9.99 + order.items * 0.5,
+  pickup: () => 0,
+};
+const sorts = {
+  cheapest: (a, b) => a.price - b.price,
+  newest: (a, b) => b.added.localeCompare(a.added),
+  name: (a, b) => a.name.localeCompare(b.name),
+};
+
+const order = { total: 42, items: 3 };
+for (const method of Object.keys(shipping)) console.log(method.padEnd(9), "€" + shipping[method](order).toFixed(2));
+
+const products = [{ name: "Lamp", price: 24, added: "2026-11-01" }, { name: "Desk", price: 120, added: "2026-12-02" }, { name: "Chair", price: 60, added: "2026-10-15" }];
+const chosen = "newest";                         // e.g. from a dropdown
+console.log(products.toSorted(sorts[chosen]).map((p) => p.name));
+```
+
+</Js>
+
+## Decorator
+
+A **decorator** wraps an object or function to add behaviour without changing it: logging, caching, retrying, timing, checking permissions. With functions, it's simply a higher-order function (station K2): `const cachedFetch = withCache(fetchJson)`. JavaScript also has a decorator **syntax** (`@logged` above a class method) used by TypeScript, Angular and Lit; standard decorators are on their way into the language.
+
+```js
+const withRetry = (fn, tries = 3) => async (...args) => {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fn(...args); }
+    catch (e) { if (attempt >= tries) throw e; }
+  }
+};
+const getUser = withRetry((id) => fetch(`/api/users/${id}`).then((r) => r.json()));
+```
+
+## Command and undo
+
+The **command** pattern turns an action into an **object** with everything needed to perform it. Once actions are objects, you can queue them, log them, send them over the network, replay them, and, best of all, **undo** them: give each command a `do` and an `undo`, keep a history stack, and undo is "pop and call `undo`".
+
+<Js title="Undo and redo with commands">
+
+```js
+function createEditor() {
+  let text = "";
+  const done = [], undone = [];
+
+  const insert = (pos, str) => ({
+    do: () => (text = text.slice(0, pos) + str + text.slice(pos)),
+    undo: () => (text = text.slice(0, pos) + text.slice(pos + str.length)),
+    label: `insert "${str}"`,
+  });
+  const remove = (pos, len) => {
+    let removed = "";
+    return {
+      do: () => { removed = text.slice(pos, pos + len); text = text.slice(0, pos) + text.slice(pos + len); },
+      undo: () => (text = text.slice(0, pos) + removed + text.slice(pos)),
+      label: `delete ${len} at ${pos}`,
+    };
+  };
+
+  return {
+    run(cmd) { cmd.do(); done.push(cmd); undone.length = 0; },  // a new action clears redo
+    undo() { const c = done.pop(); if (c) { c.undo(); undone.push(c); } },
+    redo() { const c = undone.pop(); if (c) { c.do(); done.push(c); } },
+    get text() { return text; },
+    insert, remove,
+  };
+}
+
+const ed = createEditor();
+ed.run(ed.insert(0, "Hello"));
+ed.run(ed.insert(5, " world"));
+ed.run(ed.remove(0, 6));
+console.log(JSON.stringify(ed.text));
+ed.undo(); console.log("undo:", JSON.stringify(ed.text));
+ed.undo(); console.log("undo:", JSON.stringify(ed.text));
+ed.redo(); console.log("redo:", JSON.stringify(ed.text));
+```
+
+</Js>
+
+The same idea powers Redux (actions are plain command objects handled by a reducer), collaborative editors (operations sent between users) and "event sourcing" on servers.
+
+## Dependency injection
+
+**Dependency injection** means a piece of code receives what it depends on (a database, `fetch`, a clock, a logger) as parameters, instead of creating or importing them itself. You met it in station P5 as the key to testable code. It also makes code flexible: the same `checkout` function can use the real payment service in production and a fake one in tests or demos. In JavaScript it's usually just function parameters or constructor arguments; frameworks such as Angular and NestJS add containers that wire everything automatically.
+
+## State machines
+
+Many bugs come from impossible combinations of flags: `isLoading` and `hasError` both true, or a "Submit" button clicked twice. A **finite state machine** lists the states something can be in and which **events** move it from one to another. Anything not listed simply can't happen.
+
+```js
+const machine = {
+  idle:     { submit: "sending" },
+  sending:  { success: "done", failure: "error" },
+  error:    { retry: "sending", cancel: "idle" },
+  done:     {},
+};
+let state = "idle";
+function send(event) {
+  const next = machine[state][event];
+  if (!next) return console.log(`ignored "${event}" in state ${state}`);
+  state = next;
+}
+```
+
+Libraries such as XState add nested states, timers and diagrams of your machine. Even a plain object like the one above makes complex interfaces far more predictable.
+
+<Callout kind="tip" title="Don't force it">
+If a plain function or an `if` statement does the job, use it. Patterns earn their place when the problem actually has the shape they solve: many listeners, many interchangeable algorithms, actions that must be undone, states that must not mix.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `createEmitter()` returning ``{ on, off, emit }``: `on(event, fn)` adds a listener and returns a function that removes it, `off(event, fn)` removes it, and `emit(event, ...args)` calls that event’s listeners in the order they were added and returns how many were called.">
+
+```js
+function createEmitter() {
+  const listeners = {};
+  return {
+    on(event, fn) { listeners[event] = fn; },
+    off() {},
+    emit(event, ...args) { listeners[event]?.(...args); return 1; },
+  };
+}
+```
+
+```js
+function createEmitter() {
+  const map = new Map();
+  const off = (event, fn) => map.get(event)?.delete(fn);
+  return {
+    on(event, fn) {
+      if (!map.has(event)) map.set(event, new Set());
+      map.get(event).add(fn);
+      return () => off(event, fn);
+    },
+    off,
+    emit(event, ...args) {
+      const fns = [...(map.get(event) ?? [])];
+      for (const fn of fns) fn(...args);
+      return fns.length;
+    },
+  };
+}
+```
+
+```js
+const e = createEmitter();
+const log = [];
+const stopA = e.on("save", (x) => log.push("A" + x));
+const b = (x) => log.push("B" + x);
+e.on("save", b);
+const n1 = e.emit("save", 1);
+stopA();
+const n2 = e.emit("save", 2);
+e.off("save", b);
+const n3 = e.emit("save", 3);
+return [log, n1, n2, n3, e.emit("nothing")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `createHistory(initial)` for a list of items, returning ``{ add, remove, undo, redo, items }`` built with commands: `add(item)` appends, `remove(index)` removes the item at that index, `undo()` and `redo()` reverse and repeat the last commands (a new add or remove clears the redo stack), and `items()` returns a copy of the current list.">
+
+```js
+function createHistory(initial) {
+  let list = [...initial];
+  return {
+    add: (item) => list.push(item),
+    remove: (i) => list.splice(i, 1),
+    undo: () => list.pop(),
+    redo: () => {},
+    items: () => [...list],
+  };
+}
+```
+
+```js
+function createHistory(initial) {
+  let list = [...initial];
+  const done = [], undone = [];
+  const run = (cmd) => { cmd.do(); done.push(cmd); undone.length = 0; };
+  return {
+    add(item) { run({ do: () => list.push(item), undo: () => list.pop() }); },
+    remove(i) {
+      let removed;
+      run({ do: () => { [removed] = list.splice(i, 1); }, undo: () => list.splice(i, 0, removed) });
+    },
+    undo() { const c = done.pop(); if (c) { c.undo(); undone.push(c); } },
+    redo() { const c = undone.pop(); if (c) { c.do(); done.push(c); } },
+    items: () => [...list],
+  };
+}
+```
+
+```js
+const h = createHistory(["a"]);
+h.add("b"); h.add("c"); h.remove(0);
+const s1 = h.items();
+h.undo(); const s2 = h.items();
+h.undo(); const s3 = h.items();
+h.redo(); const s4 = h.items();
+h.add("d"); h.redo(); const s5 = h.items();
+return [s1, s2, s3, s4, s5];
+```
+
+</JsCh>
+
+<JsCh ask="Write `createMachine(table, start)` returning ``{ send, state }``: `table` maps each state to an object of event → next state. `send(event)` moves to the next state if the event is allowed in the current state and returns `true`, otherwise stays put and returns `false`. `state()` returns the current state.">
+
+```js
+function createMachine(table, start) {
+  let current = start;
+  return {
+    send(event) { current = event; return true; },
+    state: () => current,
+  };
+}
+```
+
+```js
+function createMachine(table, start) {
+  let current = start;
+  return {
+    send(event) {
+      const next = table[current]?.[event];
+      if (next === undefined) return false;
+      current = next;
+      return true;
+    },
+    state: () => current,
+  };
+}
+```
+
+```js
+const m = createMachine({ idle: { submit: "sending" }, sending: { success: "done", failure: "error" }, error: { retry: "sending" }, done: {} }, "idle");
+const log = [];
+for (const ev of ["success", "submit", "submit", "failure", "retry", "success", "retry"]) log.push(`${ev}:${m.send(ev)}:${m.state()}`);
+return log;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`addEventListener` is an example of which pattern?", ["Singleton", "Observer", "Factory", "Command"], 1, "The element notifies any number of listeners without knowing who they are."],
+  ["How do you usually make a singleton in modern JavaScript?", ["A class with a private constructor", "Export an object from a module, which runs once", "Use a global variable on window", "You can't"], 1, "Every importer shares the same instance."],
+  ["What makes undo easy with the command pattern?", ["Commands are fast", "Each action is an object with do and undo, kept on a history stack", "Commands are stored in localStorage", "Undo needs no code"], 1, "Undo pops the last command and calls its undo."],
+  ["In JavaScript, a strategy is often just…", ["A class hierarchy", "A function chosen at run time", "A global variable", "A Promise"], 1, "First-class functions make the pattern tiny."],
+  ["What does a state machine prevent?", ["Slow code", "Impossible combinations of states, such as loading and error at once", "Memory leaks", "Syntax errors"], 1, "Only the transitions you list can happen."],
+]} />
+
+## Exercises
+
+### 1. An undo and redo system with commands
+Build a small drawing app in a page lab where clicks add coloured dots. Every action (add dot, move dot, change colour, clear all) is a command with `do` and `undo`. Add Undo and Redo buttons and `Ctrl` + `Z` / `Ctrl` + `Shift` + `Z` shortcuts, and show the history as a list of labels.
+
+### 2. A form as a state machine
+Model a sign-up form with states such as `editing`, `validating`, `submitting`, `success` and `error`. Disable and enable buttons, show messages, and ignore double submits purely from the current state. Draw the machine on paper first.
+
+### 3. Spot the patterns
+Pick a library you use (React, Express, a test runner) and find three patterns from this station in its documentation or source code. Explain what problem each one solves there.

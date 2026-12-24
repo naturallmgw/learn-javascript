@@ -1,0 +1,288 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "How engines run JavaScript"
+track: f
+module: f6
+meta: "about 50 minutes · from source to running code · parsing and the AST · bytecode and the interpreter · JIT compilers and tiers · hidden classes · inline caches · deoptimisation · writing engine-friendly code · V8, SpiderMonkey and JavaScriptCore · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "JavaScript was once considered slow. Today it runs games, video editors and whole office suites, thanks to engines that watch your code as it runs and rewrite the busiest parts into fast machine code. In this station you'll follow a script from text to machine instructions, learn the two ideas behind most of the speed (hidden classes and inline caches), and measure what happens when you break them."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="f6-tiers" wide caption="V8 starts by turning your code into bytecode and interpreting it, so pages start quickly. Functions that run often climb to faster compilers that make optimised machine code. If an assumption behind that code stops being true, the engine throws it away and goes back to bytecode." />
+
+## The engines
+
+A **JavaScript engine** is the program that runs JavaScript. The big three are **V8** (Chrome, Edge, Node.js, Deno), **SpiderMonkey** (Firefox) and **JavaScriptCore** (Safari, Bun). They differ in detail but share the same overall design, described here mostly in V8's terms.
+
+## From text to a tree: parsing
+
+The engine first reads your source text. A **scanner** breaks it into tokens (`const`, `total`, `=`, `0`, `;`), and a **parser** builds an **abstract syntax tree** (AST): a structure representing what the code means, the same kind of tree linters and Prettier use (station P4). Syntax errors are found here, before any code runs.
+
+Parsing big bundles takes real time on phones, so engines are lazy: they **pre-parse** functions just enough to find their boundaries and check syntax, and only fully parse a function when it's first called.
+
+## Bytecode and the interpreter
+
+Next, the AST is compiled to **bytecode**: compact, simple instructions for a virtual machine, such as "load this variable", "add", "call". V8's interpreter, **Ignition**, runs the bytecode immediately. Interpreting is slower than running machine code, but starting quickly matters more for most code, which runs only once or a few times.
+
+Here is the idea in miniature: a tiny stack-based bytecode and an interpreter for it. Real bytecode is richer, but the loop is the same: fetch an instruction, do it, move on.
+
+<Js title="A bytecode interpreter in miniature">
+
+```js
+// bytecode for:  total = 0; for (i = 1; i <= 5; i++) total += i * i; print(total)
+const program = [
+  ["push", 0], ["store", "total"],                                 // 0-1
+  ["push", 1], ["store", "i"],                                     // 2-3
+  ["load", "i"], ["push", 5], ["gt"], ["jumpIf", 19],              // 4-7: leave the loop when i > 5
+  ["load", "total"], ["load", "i"], ["load", "i"], ["mul"], ["add"], ["store", "total"], // 8-13
+  ["load", "i"], ["push", 1], ["add"], ["store", "i"],             // 14-17: i++
+  ["jump", 4],                                                     // 18: back to the test
+  ["load", "total"], ["print"],                                    // 19-20
+];
+
+function run(code) {
+  const stack = [], vars = {};
+  let pc = 0, steps = 0;                 // program counter: which instruction is next
+  while (pc < code.length) {
+    const [op, arg] = code[pc++]; steps++;
+    switch (op) {
+      case "push": stack.push(arg); break;
+      case "load": stack.push(vars[arg]); break;
+      case "store": vars[arg] = stack.pop(); break;
+      case "add": { const b = stack.pop(), a = stack.pop(); stack.push(a + b); break; }
+      case "mul": { const b = stack.pop(), a = stack.pop(); stack.push(a * b); break; }
+      case "gt": { const b = stack.pop(), a = stack.pop(); stack.push(a > b); break; }
+      case "jump": pc = arg; break;
+      case "jumpIf": if (stack.pop()) pc = arg; break;
+      case "print": console.log("print:", stack.pop()); break;
+    }
+  }
+  console.log(`${steps} instructions run`);
+}
+run(program);
+```
+
+</Js>
+
+## JIT compilers and tiers
+
+While interpreting, the engine **profiles** each function: how often it runs, and what kinds of values it actually sees. When a function gets **hot**, a **just-in-time (JIT) compiler** turns it into machine code specialised for those observations. V8 has several tiers:
+
+1. **Ignition**: the interpreter.
+2. **Sparkplug**: a very fast compiler that turns bytecode into simple machine code without optimising.
+3. **Maglev**: a mid-tier optimising compiler, quick to run and good enough for most hot code.
+4. **TurboFan**: the top-tier optimising compiler, for the hottest functions. It inlines functions, removes checks, and keeps numbers in CPU registers.
+
+Optimised code makes **assumptions**: "`x` is always a small integer", "`point` always has this shape". It guards each assumption with a cheap check. If a check fails (a string arrives where only numbers were seen), the engine **deoptimises**: it abandons the machine code and continues in the interpreter, perhaps optimising again later with broader assumptions. Code that keeps flip-flopping can end up slow.
+
+## Hidden classes (shapes)
+
+JavaScript objects can gain and lose properties at any time, so where is `point.x` in memory? Looking it up by name in a dictionary every time would be slow. Instead, engines give every object a hidden **shape** (V8 calls it a **map**; others say hidden class or structure) that records which properties it has, in what order, and at what offset. Objects created the same way share a shape, so finding `x` means "check the shape, then read slot 0".
+
+Adding a property moves the object to a new shape, along a chain of **transitions**. Two objects with the same properties added in a **different order** end up with **different** shapes.
+
+## Inline caches
+
+At each place in your code that reads a property, such as `p.x` inside a function, the engine keeps a small **inline cache** remembering the shapes it has seen there and the matching offsets. Next time, if the object has a known shape, the lookup is a single comparison and a memory read.
+
+- **Monomorphic**: the site has only ever seen one shape. Fastest.
+- **Polymorphic**: a few shapes (V8 handles up to four). Still fast.
+- **Megamorphic**: many shapes. The cache gives up and falls back to a slower general lookup.
+
+You can see the effect with a crude measurement. Micro-benchmarks are noisy and engines are clever, so treat the numbers as an illustration, run it a few times, and expect differences between browsers:
+
+<Js title="Measuring the cost of many shapes">
+
+```js
+function sumX(points) {
+  let s = 0;
+  for (let i = 0; i < points.length; i++) s += points[i].x;   // one property-access site
+  return s;
+}
+
+const N = 200_000;
+// same shape: every object created with x then y
+const same = Array.from({ length: N }, (_, i) => ({ x: i, y: i }));
+// many shapes: different extra properties first, so x sits at different offsets
+const mixed = Array.from({ length: N }, (_, i) => {
+  const o = {};
+  o["k" + (i % 12)] = 0;   // 12 different shapes
+  o.x = i; o.y = i;
+  return o;
+});
+
+function time(label, data) {
+  sumX(data); // warm up
+  const t = performance.now();
+  for (let r = 0; r < 20; r++) sumX(data);
+  console.log(label.padEnd(26), (performance.now() - t).toFixed(1), "ms");
+}
+time("one shape (monomorphic):", same);
+time("12 shapes (megamorphic):", mixed);
+```
+
+</Js>
+
+<Js title="Shapes depend on the order of properties">
+
+```js
+// We can't see engine shapes from JavaScript, but key order is a good proxy for them
+const shapeOf = (o) => Object.keys(o).join(",");
+
+const a = { x: 1, y: 2 };
+const b = {}; b.y = 2; b.x = 1;
+const c = { x: 3, y: 4 };
+console.log("a:", shapeOf(a), "| b:", shapeOf(b), "| c:", shapeOf(c));
+console.log("a and c share a shape:", shapeOf(a) === shapeOf(c), "| a and b don't:", shapeOf(a) !== shapeOf(b));
+
+const d = { x: 1, y: 2 };
+delete d.x;                       // delete usually drops the object into slow "dictionary mode"
+console.log("after delete:", shapeOf(d));
+```
+
+</Js>
+
+## Writing engine-friendly code
+
+You rarely need to think about any of this, and readable code matters more than micro-optimisation. But for hot paths (a game loop, a parser, data processing over millions of items) a few habits help the engine, and they're mostly good habits anyway:
+
+- **Create objects the same way**, ideally with a class or a factory that sets every property in the constructor, in the same order. Initialise optional fields to `null` rather than adding them later.
+- **Don't `delete` properties** in hot objects; set them to `undefined` or use a `Map` for truly dynamic keys.
+- **Keep types consistent**: a function that always receives numbers stays fast; one that receives numbers, strings and objects gets polymorphic.
+- **Keep arrays tidy**: arrays of one element type (all small integers, or all numbers) are stored compactly. Avoid holes (`arr[1000] = x` on an empty array) and mixing types.
+- Avoid `eval`, `with` and `arguments` tricks, which block optimisations.
+
+And always **measure** first, with real data and the Performance panel (station O11). The engine probably already handles your case well.
+
+<Callout kind="deep" title="Going further">
+V8's blog (v8.dev) explains each tier, hidden classes and inline caches with diagrams. Node lets you peek inside with flags such as `node --trace-opt --trace-deopt script.js`, and `--allow-natives-syntax` enables internal functions like `%HaveSameMap(a, b)` for experiments (never in production code).
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `countShapes(objects)` returning how many distinct shapes a list of objects has, where an object’s shape is its own property names in order (so ``{ x, y }`` and ``{ y, x }`` differ). Then write `normalise(objects, keys)` that rebuilds every object with exactly `keys`, in that order, using `null` for missing values, so they all share one shape.">
+
+```js
+function countShapes(objects) {
+  return new Set(objects.map((o) => Object.keys(o).sort().join(","))).size;
+}
+function normalise(objects, keys) {
+  return objects;
+}
+```
+
+```js
+function countShapes(objects) {
+  return new Set(objects.map((o) => Object.keys(o).join(","))).size;
+}
+function normalise(objects, keys) {
+  return objects.map((o) => Object.fromEntries(keys.map((k) => [k, o[k] ?? null])));
+}
+```
+
+```js
+const list = [{ x: 1, y: 2 }, { y: 2, x: 1 }, { x: 5 }, { x: 0, y: 0, z: 1 }, { x: 9, y: 9 }];
+const fixed = normalise(list, ["x", "y", "z"]);
+return [countShapes(list), countShapes(fixed), fixed[2], fixed[1]];
+```
+
+</JsCh>
+
+<JsCh ask="Simulate an inline cache. `cacheStats(shapes, size)` gets the list of shapes seen at one property-access site, in order, and a cache that holds up to `size` shapes (oldest dropped first when full). Return ``{ hits, misses }``: a hit is a shape already in the cache.">
+
+```js
+function cacheStats(shapes, size) {
+  return { hits: 0, misses: shapes.length };
+}
+```
+
+```js
+function cacheStats(shapes, size) {
+  const cache = [];
+  let hits = 0, misses = 0;
+  for (const s of shapes) {
+    if (cache.includes(s)) { hits++; continue; }
+    misses++;
+    cache.push(s);
+    if (cache.length > size) cache.shift();
+  }
+  return { hits, misses };
+}
+```
+
+```js
+const mono = Array(10).fill("A");
+const poly = ["A", "B", "A", "C", "B", "A", "C", "D"];
+const mega = ["A", "B", "C", "D", "E", "A", "B", "C", "D", "E"];
+return [cacheStats(mono, 1), cacheStats(poly, 4), cacheStats(mega, 4), cacheStats(mega, 1)];
+```
+
+</JsCh>
+
+<JsCh ask="Extend the idea of the lab’s interpreter: write `run(code)` for a stack machine with the instructions `push n`, `add`, `sub`, `mul`, `dup` (copy the top value) and `swap` (swap the top two). `code` is an array of `[op, arg]` pairs. Return the final stack as an array. For `sub`, subtract the top value from the one below it.">
+
+```js
+function run(code) {
+  const stack = [];
+  for (const [op, arg] of code) {
+    if (op === "push") stack.push(arg);
+    if (op === "add") stack.push(stack.pop() + stack.pop());
+  }
+  return stack;
+}
+```
+
+```js
+function run(code) {
+  const s = [];
+  for (const [op, arg] of code) {
+    switch (op) {
+      case "push": s.push(arg); break;
+      case "add": { const b = s.pop(), a = s.pop(); s.push(a + b); break; }
+      case "sub": { const b = s.pop(), a = s.pop(); s.push(a - b); break; }
+      case "mul": { const b = s.pop(), a = s.pop(); s.push(a * b); break; }
+      case "dup": s.push(s.at(-1)); break;
+      case "swap": { const b = s.pop(), a = s.pop(); s.push(b, a); break; }
+    }
+  }
+  return s;
+}
+```
+
+```js
+return [
+  run([["push", 2], ["push", 3], ["add"], ["push", 4], ["mul"]]),
+  run([["push", 10], ["push", 3], ["sub"]]),
+  run([["push", 5], ["dup"], ["mul"]]),
+  run([["push", 1], ["push", 2], ["swap"], ["sub"]]),
+];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why does V8 interpret bytecode first instead of compiling everything to machine code?", ["Machine code is illegal in browsers", "Starting fast matters, and most code runs only a few times", "Bytecode is always faster", "Compilers can't read JavaScript"], 1, "Only hot code is worth the cost of optimising."],
+  ["What is deoptimisation?", ["Making code smaller", "Throwing away optimised code when one of its assumptions stops being true", "Removing unused code", "Turning on strict mode"], 1, "Execution continues in the interpreter."],
+  ["Which two objects share a hidden class?", ["{x:1, y:2} and {y:2, x:1}", "{x:1, y:2} and {x:5, y:9}", "{x:1} and {x:1, y:2}", "Any two objects"], 1, "Same properties added in the same order."],
+  ["A property-access site has seen 20 different shapes. Its inline cache is…", ["monomorphic", "polymorphic", "megamorphic", "empty"], 2, "Too many shapes: the engine falls back to a slower lookup."],
+  ["Which habit helps the engine in hot code?", ["Adding properties in different orders", "Deleting properties often", "Creating objects the same way, with all properties set in the constructor", "Mixing strings and numbers in one array"], 2, "Consistent shapes keep inline caches monomorphic."]
+]} />
+
+## Exercises
+
+### 1. Measure the cost of changing an object's shape
+Benchmark a function that reads `p.x + p.y` over a million objects, in four versions: all created by one class; created as literals with the same order; with the order of properties varied; and with a property deleted from each. Run each several times and in two browsers, and explain the differences you see (and any you don't).
+
+### 2. Watch optimisation happen
+In Node, run a script with `node --trace-opt --trace-deopt` that calls a function 100,000 times with numbers, then once with a string. Find the lines where the function was optimised and deoptimised, and the reason given.
+
+### 3. Grow the interpreter
+Add variables (`load`, `store`), comparisons and jumps to your stack machine from the challenge, then hand-compile a small loop (such as summing 1 to 100) into its bytecode and run it.
