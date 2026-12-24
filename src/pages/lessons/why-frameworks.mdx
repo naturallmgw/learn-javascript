@@ -1,0 +1,331 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Why frameworks"
+track: r
+module: r1
+meta: "about 50 minutes · keeping the page in step with data · imperative and declarative UI · state and rendering · components · the virtual DOM · fine-grained signals · building a tiny reactive framework · choosing a framework · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "On the Orange line you changed the page by hand: find an element, set its text, add a class. That works until the page has a dozen pieces that depend on the same data, and every change has to update all of them correctly. Frameworks such as React, Vue and Svelte exist to solve that one problem. Welcome to the Silver line. Before using any of them, you'll build a tiny framework yourself, so you know what they do."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r1-state" wide caption="In a framework you keep your data in state and describe what the page should look like for that state. When the state changes, the framework works out what to update on the page." />
+
+## The problem: keeping the page in step
+
+Here's a shopping list written the Orange-line way. Each action has to remember every part of the page that depends on the list: the items, the count, the "empty" message, the total. Try the buttons, then look for the bug:
+
+<Dom title="Updating the page by hand" height="230">
+
+```html
+<h3>Shopping list (<span id="count">0</span>)</h3>
+<p id="empty">Nothing yet.</p>
+<ul id="list"></ul>
+<p>Total: <b id="total">0.00</b></p>
+<button id="add-tea">Add tea (2.50)</button>
+<button id="add-rice">Add rice (1.20)</button>
+<button id="clear">Clear</button>
+```
+
+```js
+const items = [];
+const $ = (id) => document.getElementById(id);
+
+$("add-tea").onclick = () => add("Tea", 2.5);
+$("add-rice").onclick = () => add("Rice", 1.2);
+$("clear").onclick = () => {
+  items.length = 0;
+  $("list").innerHTML = "";
+  $("count").textContent = 0;
+  $("empty").hidden = false;
+  // oops: forgot to reset the total
+};
+
+function add(name, price) {
+  items.push({ name, price });
+  const li = document.createElement("li");
+  li.textContent = `${name} – ${price.toFixed(2)}`;
+  $("list").append(li);
+  $("count").textContent = items.length;
+  $("empty").hidden = true;
+  $("total").textContent = items.reduce((s, i) => s + i.price, 0).toFixed(2);
+}
+```
+
+</Dom>
+
+Clear the list after adding items and the total stays wrong. Nothing tells you: the data says one thing and the page says another. With more features (remove one item, change quantity, sort) the number of places to keep in step grows with every pair of features. This style is called **imperative**: you give step-by-step instructions to change the page.
+
+## The idea: render from state
+
+The fix is to turn it around. Keep the data in one place, the **state**, and write one function that describes the whole UI for any state. Every action only changes the state, then calls that function. This style is **declarative**: you describe what the page should be, not how to change it.
+
+<Dom title="Render everything from state" height="230">
+
+```html
+<div id="app"></div>
+```
+
+```js
+const state = { items: [] };
+
+function render() {
+  const { items } = state;
+  const total = items.reduce((s, i) => s + i.price, 0);
+  document.getElementById("app").innerHTML = `
+    <h3>Shopping list (${items.length})</h3>
+    ${items.length ? "" : "<p>Nothing yet.</p>"}
+    <ul>${items.map((i, n) => `<li>${i.name} – ${i.price.toFixed(2)} <button data-remove="${n}">✕</button></li>`).join("")}</ul>
+    <p>Total: <b>${total.toFixed(2)}</b></p>
+    <button data-add="Tea,2.5">Add tea</button> <button data-add="Rice,1.2">Add rice</button> <button data-clear>Clear</button>`;
+}
+
+function update(change) {           // every change goes through here
+  change(state);
+  render();
+}
+
+document.getElementById("app").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.add) { const [name, price] = b.dataset.add.split(","); update((s) => s.items.push({ name, price: Number(price) })); }
+  if (b.dataset.remove) update((s) => s.items.splice(Number(b.dataset.remove), 1));
+  if ("clear" in b.dataset) update((s) => (s.items = []));
+});
+render();
+```
+
+</Dom>
+
+Now the count, the message and the total can't disagree with the list, and adding "remove" took one line. But rebuilding everything with `innerHTML` has costs: it's slow for big pages, it throws away whatever the user was typing in an input and where the focus was, and it makes injecting user text unsafe (station P7). That's what frameworks fix: they let you **write** code as if you re-render everything, but they **update** only what actually changed.
+
+## How frameworks update the page
+
+There are two main strategies:
+
+- **Virtual DOM** (React, Vue, Preact): your render function returns a cheap tree of plain objects describing the UI. The framework compares (**diffs**) the new tree with the previous one and applies only the differences to the real DOM. Simple to reason about: your component re-runs on every change.
+- **Fine-grained reactivity with signals** (Solid, Svelte 5, Vue's refs, Angular signals, Preact signals): each piece of state is a **signal** that remembers who read it. When a signal changes, only the exact bits of the page (and computations) that read it update. No diffing, often faster, but you must read state through the signal.
+
+Svelte also has a **compiler** that turns components into efficient update code at build time.
+
+Here's a working signals system in about 30 lines, the core of what Solid or Svelte do:
+
+<Dom title="A tiny reactive framework with signals" height="200">
+
+```html
+<div id="app">
+  <p>Count: <b id="count"></b> · doubled: <b id="double"></b></p>
+  <button id="inc">+1</button> <button id="reset">reset</button>
+  <p><input id="name" placeholder="your name"> <span id="hello"></span></p>
+</div>
+```
+
+```js
+let currentEffect = null;
+
+function signal(value) {
+  const subscribers = new Set();
+  const read = () => { if (currentEffect) subscribers.add(currentEffect); return value; };
+  read.set = (next) => { if (next !== value) { value = next; [...subscribers].forEach((run) => run()); } };
+  return read;
+}
+function effect(fn) {
+  const run = () => { const prev = currentEffect; currentEffect = run; try { fn(); } finally { currentEffect = prev; } };
+  run();
+}
+function computed(fn) {
+  const s = signal(undefined);
+  effect(() => s.set(fn()));
+  return s;
+}
+
+// the app: state as signals, and effects that each update one piece of the page
+const count = signal(0);
+const name = signal("");
+const doubled = computed(() => count() * 2);
+let runs = 0;
+
+effect(() => { document.getElementById("count").textContent = count(); });
+effect(() => { document.getElementById("double").textContent = doubled(); });
+effect(() => { runs++; document.getElementById("hello").textContent = name() ? `Hello, ${name()}!` : ""; });
+
+document.getElementById("inc").onclick = () => count.set(count() + 1);
+document.getElementById("reset").onclick = () => count.set(0);
+document.getElementById("name").oninput = (e) => name.set(e.target.value);
+console.log("Click +1 a few times: only the count and doubled effects re-run. The greeting effect has run", runs, "time(s).");
+```
+
+</Dom>
+
+Typing in the box updates only the greeting; clicking +1 updates only the numbers, and the input keeps its text and focus because nothing replaced it. That's the core idea behind every modern framework.
+
+## Components
+
+The other big idea is the **component**: a reusable piece of UI with its own markup, logic and (often) state, used like a custom tag: `<ProductCard product={p} />`. Components take inputs (**props**) from their parent and report events back up through callbacks. A whole app is a tree of components (station R2).
+
+## Do you need a framework?
+
+Not always. A mostly static site with a few interactive bits is fine with plain JavaScript, web components (station K8) or a small library such as Alpine or htmx. Reach for a framework when the UI has lots of state shared between parts of the page, when a team needs a common structure, or when you want its ecosystem (routing, data fetching, server rendering). The most popular choices:
+
+- **React**: the most used, huge ecosystem, the basis of Next.js and React Native. Stations R2 and R3.
+- **Vue**: approachable templates, great docs, Nuxt for full-stack. Station R4.
+- **Svelte**: a compiler, very little code, SvelteKit. Station R4.
+- **Angular**: a complete, opinionated framework popular in large companies.
+- **Solid**, **Preact**, **Qwik**: smaller and faster alternatives.
+
+<Callout kind="tip" title="Frameworks change, ideas don't">
+State, rendering from state, components, props and events, effects: learn these once and every framework is mostly new syntax for them. That's why this line starts with the ideas.
+</Callout>
+
+## Challenges
+
+<DomCh ask="Finish the `signal` and `effect` functions so that `effect` runs its function once straight away and again whenever any signal it read changes, and setting a signal to the same value does nothing. The page should show `Ada has 2 points` after the check's changes.">
+
+```html
+<p id="out"></p>
+```
+
+```js
+let current = null;
+function signal(value) {
+  const read = () => value;
+  read.set = (v) => { value = v; };
+  return read;
+}
+function effect(fn) {
+  fn();
+}
+const name = signal("Grace");
+const points = signal(0);
+let runs = 0;
+effect(() => { runs++; document.getElementById("out").textContent = `${name()} has ${points()} points`; });
+```
+
+```js
+let current = null;
+function signal(value) {
+  const subs = new Set();
+  const read = () => { if (current) subs.add(current); return value; };
+  read.set = (v) => { if (v !== value) { value = v; [...subs].forEach((run) => run()); } };
+  return read;
+}
+function effect(fn) {
+  const run = () => { const prev = current; current = run; try { fn(); } finally { current = prev; } };
+  run();
+}
+const name = signal("Grace");
+const points = signal(0);
+let runs = 0;
+effect(() => { runs++; document.getElementById("out").textContent = `${name()} has ${points()} points`; });
+```
+
+```js
+name.set("Ada");
+points.set(2);
+points.set(2);
+return [document.getElementById("out").textContent, runs];
+```
+
+</DomCh>
+
+<DomCh ask="Write `renderList(ul, items)`, which makes the `<li>` elements in `ul` match `items` (an array of `&#123; id, text &#125;`) while reusing the existing `<li>` for each id instead of recreating it: keep a `data-id` on each, update its text, add new ones, remove missing ones, and put them in the order of `items`.">
+
+```html
+<ul id="list"></ul>
+```
+
+```js
+function renderList(ul, items) {
+  ul.innerHTML = items.map((i) => `<li data-id="${i.id}">${i.text}</li>`).join("");
+}
+renderList(document.getElementById("list"), [{ id: 1, text: "Tea" }, { id: 2, text: "Rice" }, { id: 3, text: "Oil" }]);
+```
+
+```js
+function renderList(ul, items) {
+  const existing = new Map([...ul.children].map((li) => [li.dataset.id, li]));
+  items.forEach((item, i) => {
+    let li = existing.get(String(item.id));
+    if (!li) { li = document.createElement("li"); li.dataset.id = item.id; }
+    existing.delete(String(item.id));
+    if (li.textContent !== item.text) li.textContent = item.text;
+    if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] ?? null);
+  });
+  for (const li of existing.values()) li.remove();
+}
+renderList(document.getElementById("list"), [{ id: 1, text: "Tea" }, { id: 2, text: "Rice" }, { id: 3, text: "Oil" }]);
+```
+
+```js
+const ul = document.getElementById("list");
+const rice = ul.querySelector('[data-id="2"]');
+rice.marked = true;
+renderList(ul, [{ id: 3, text: "Olive oil" }, { id: 2, text: "Rice" }, { id: 4, text: "Salt" }]);
+return [[...ul.children].map((li) => li.dataset.id + ":" + li.textContent).join(" "), ul.querySelector('[data-id="2"]').marked === true];
+```
+
+</DomCh>
+
+<DomCh ask="Make the temperature converter declarative: keep one piece of state, `celsius`, and a single `render()` that fills both inputs and the description from it. Typing in either box should set `celsius` (converting from Fahrenheit when needed: C = (F − 32) × 5 / 9) and re-render. Round displayed values to one decimal place; the description says `Cold` below 10, `Mild` up to 25, otherwise `Hot`.">
+
+```html
+<label>°C <input id="c"></label> <label>°F <input id="f"></label>
+<p id="desc"></p>
+```
+
+```js
+const c = document.getElementById("c"), f = document.getElementById("f");
+c.oninput = () => { f.value = c.value * 9 / 5 + 32; };
+f.oninput = () => { c.value = (f.value - 32) * 5 / 9; };
+```
+
+```js
+const c = document.getElementById("c"), f = document.getElementById("f"), desc = document.getElementById("desc");
+let celsius = 20;
+const round = (n) => String(Math.round(n * 10) / 10);
+function render() {
+  if (document.activeElement !== c) c.value = round(celsius);
+  if (document.activeElement !== f) f.value = round(celsius * 9 / 5 + 32);
+  desc.textContent = celsius < 10 ? "Cold" : celsius <= 25 ? "Mild" : "Hot";
+}
+c.oninput = () => { celsius = Number(c.value); render(); };
+f.oninput = () => { celsius = (Number(f.value) - 32) * 5 / 9; render(); };
+render();
+```
+
+```js
+const out = [[c.value, f.value, desc.textContent].join(" / ")];
+f.value = "50"; f.dispatchEvent(new Event("input"));
+out.push([c.value, f.value, desc.textContent].join(" / "));
+c.value = "31.25"; c.dispatchEvent(new Event("input"));
+out.push([c.value, f.value, desc.textContent].join(" / "));
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does declarative UI mean?", ["Writing step-by-step DOM changes", "Describing what the UI should look like for the current state", "Using only CSS", "Declaring variables first"], 1, "The framework works out the steps."],
+  ["What's the main problem with re-rendering everything with innerHTML?", ["It's not allowed", "It's slow, loses focus and input text, and is unsafe with user text", "It can't show lists", "It only works once"], 1, "Frameworks keep the simple model but update only what changed."],
+  ["What does a virtual DOM framework do after you change state?", ["Reloads the page", "Re-runs components, diffs the new tree with the old and patches the DOM", "Nothing until you call update", "Compiles again"], 1, "React and Vue work this way."],
+  ["What does a signal remember?", ["Its old values", "Which effects read it, so it can re-run just those", "The DOM element it belongs to", "Nothing"], 1, "That's fine-grained reactivity."],
+  ["When is plain JavaScript enough?", ["Never", "For mostly static pages with a few interactive parts", "Only for servers", "Only with TypeScript"], 1, "Reach for a framework when shared state grows."],
+]} />
+
+## Exercises
+
+### 1. Grow the tiny framework
+Add `h(tag, props, ...children)` that creates elements, and a `For` helper that renders a list from a signal with `renderList` from challenge 2. Rebuild the shopping list from the first lab with it, including remove and quantity buttons.
+
+### 2. Compare it with the real thing
+Look at the source of a small real signals library, such as `@preact/signals-core` or Solid's `createSignal`. Find where they do what your `signal` and `effect` do, and note one thing they handle that yours doesn't (hint: cleaning up old subscriptions, batching).
+
+### 3. Pick a framework for three projects
+For a blog, a dashboard with live charts, and a phone app with offline support, decide whether you'd use plain JavaScript or which framework, and write two sentences on why. Revisit your answers after station R6.

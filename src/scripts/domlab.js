@@ -12,7 +12,7 @@ window.addEventListener('message', (e) => {
   const r = routes.get(d.__lab); if (r && e.source === r.win()) r.fn(d);
 });
 
-function frameRun(frame, parts, onMsg, limit = 8000) {
+function frameRun(frame, parts, onMsg, limit = 12000) {
   return new Promise((resolve) => {
     const id = 'lab' + ++seq;
     let t;
@@ -46,14 +46,14 @@ $$('.dom-lab').forEach((el) => {
   const names = (el.dataset.parts || 'html js').split(/\s+/);
   const got = blocks(el);
   const p = Object.fromEntries(names.map((n, i) => [n, got[i] ?? '']));
-  el.innerHTML = `<div class="lab-h"><span class="lab-t">${esc(el.dataset.title || 'Try it')}</span><span class="lab-k">A live page · edit any tab</span></div>
+  el.innerHTML = `<div class="lab-h"><span class="lab-t">${esc(el.dataset.title || 'Try it')}</span><span class="lab-k">${el.dataset.mode === 'react' ? 'React · ' : el.dataset.mode === 'vue' ? 'Vue · ' : ''}A live page · edit any tab</span></div>
 <div class="lab-ed"></div>
 <div class="lab-bar"><button type="button" class="b go run">Run ▸</button><button type="button" class="b rs">Reset code</button><span class="hint">Ctrl + Enter runs</span></div>
 <div class="preview"></div><div class="con" aria-live="polite" aria-label="Console output"></div>`;
   const eds = tabs(el, p, names);
   const frame = mkFrame(el.dataset.height); $('.preview', el).appendChild(frame);
   const box = consoleBox($('.con', el));
-  const go = () => { box.clear('Console: nothing logged yet.'); frameRun(frame, { html: eds.html ? eds.html.value : '', css: eds.css ? eds.css.value : '', js: eds.js ? eds.js.value : '' }, (d) => box.add(d)); };
+  const go = () => { box.clear('Console: nothing logged yet.'); frameRun(frame, { mode: el.dataset.mode, html: eds.html ? eds.html.value : '', css: eds.css ? eds.css.value : '', js: eds.js ? eds.js.value : '' }, (d) => box.add(d)); };
   go();
   $('.run', el).onclick = go;
   $('.rs', el).onclick = () => { for (const k of names) eds[k].value = p[k] || ''; go(); };
@@ -80,19 +80,19 @@ $$('.dom-ch').forEach((el) => {
   const go = async () => {
     box.clear('Checking…'); v.textContent = ''; v.className = 'verdict';
     const key = val('html') + '\u0000' + val('css');
-    if (want === null || wantFor !== key) { want = (await frameRun(hidden, { html: p.html || '', css: p.css || '', js: p.sol, check: p.check })).value; wantFor = key; }
+    if (want === null || wantFor !== key) { want = (await frameRun(hidden, { mode: el.dataset.mode, html: p.html || '', css: p.css || '', js: p.sol, check: p.check })).value; wantFor = key; }
     box.clear('Console: nothing logged yet.');
-    const r = await frameRun(frame, { html: val('html'), css: val('css'), js: val('start'), check: p.check }, (d) => box.add(d));
+    const r = await frameRun(frame, { mode: el.dataset.mode, html: val('html'), css: val('css'), js: val('start'), check: p.check }, (d) => box.add(d));
     const ok = !r.err && r.value === want;
     if (!r.err) box.note('Check result: ' + r.value);
     v.className = 'verdict ' + (ok ? 'good' : 'bad');
     v.textContent = ok ? 'Correct. Your page passes the check.' : r.err ? 'The check hit an error: ' + r.err : `Not yet. The check expected ${want}`;
     el.classList.toggle('solved', ok);
   };
-  frameRun(frame, { html: p.html || '', css: p.css || '', js: p.start || '' }, (d) => box.add(d));
+  frameRun(frame, { mode: el.dataset.mode, html: p.html || '', css: p.css || '', js: p.start || '' }, (d) => box.add(d));
   box.clear('Console: nothing logged yet.');
   $('.run', el).onclick = go;
-  $('.rs', el).onclick = () => { for (const k of editable) eds[k].value = p[k] || ''; v.textContent = ''; el.classList.remove('solved'); frameRun(frame, { html: p.html || '', css: p.css || '', js: p.start || '' }, (d) => box.add(d)); box.clear(); };
+  $('.rs', el).onclick = () => { for (const k of editable) eds[k].value = p[k] || ''; v.textContent = ''; el.classList.remove('solved'); frameRun(frame, { mode: el.dataset.mode, html: p.html || '', css: p.css || '', js: p.start || '' }, (d) => box.add(d)); box.clear(); };
   $('.sol', el).onclick = () => { eds.start.value = p.sol; go(); };
   Object.values(eds).forEach((ed) => editorKeys(ed.ta, go));
 });

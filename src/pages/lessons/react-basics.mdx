@@ -1,0 +1,436 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "React basics"
+track: r
+module: r2
+meta: "about 65 minutes · components · JSX · props · rendering lists with keys · conditional rendering · handling events · state with useState · controlled inputs · lifting state up · setting up a Vite React project · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "React is the most widely used way to build user interfaces with JavaScript. Its ideas are few: components are functions, JSX describes what they show, props pass data down, and state makes them interactive. This station covers all of them with live React running in the page, and you'll build a product filter."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import DomCh from '../../components/DomCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="r2-components" wide caption="A React app is a tree of components. The parent owns the state and passes it down as props; children report events back up by calling functions the parent gave them." />
+
+## Setting up
+
+On your computer, the quickest start is Vite (station P3):
+
+```bash
+npm create vite@latest my-app -- --template react   # or react-ts for TypeScript
+cd my-app && npm install && npm run dev
+```
+
+You get `src/main.jsx`, which puts the root component on the page, and `src/App.jsx`. Edit `App.jsx` and the browser updates instantly. (For full apps with routing and a server, people often start with a framework such as Next.js or React Router instead; station R5.)
+
+<Callout kind="note" title="React in these labs">
+The labs on this page load React 19 from the esm.sh CDN and compile JSX in the page, so the first run needs a connection and takes a moment. The code is exactly what you'd write in a Vite project.
+</Callout>
+
+## Components and JSX
+
+A **component** is a function whose name starts with a capital letter and which returns what to show. What it returns is written in **JSX**: HTML-like syntax inside JavaScript. A build step (here, in the page) turns each tag into a function call that creates a description of the element.
+
+JSX differs from HTML in a few ways:
+
+- Curly braces put any JavaScript **expression** in: `<p>{user.name}</p>`, `<img src={url} />`.
+- Attributes are camelCase JavaScript names: `className` (not `class`), `htmlFor`, `onClick`, `tabIndex`; `style` takes an object: `style={{ color: "red" }}`.
+- Every tag must close (`<br />`), and a component returns one root element; wrap siblings in a fragment `<>…</>`.
+- Text in braces is escaped automatically, so user input can't inject HTML. (React's way to set raw HTML is deliberately called `dangerouslySetInnerHTML`.)
+
+**Props** are the component's inputs, passed like attributes and received as one object, usually destructured: `function Price({ amount, currency = "€" })`. Props are read-only: a component never changes its own props.
+
+<Dom title="Components, props and lists" mode="react" height="260">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { createRoot } from "react-dom/client";
+
+const products = [
+  { id: 1, name: "Green tea", price: 4.5, inStock: true },
+  { id: 2, name: "Jasmine rice", price: 3.2, inStock: false },
+  { id: 3, name: "Olive oil", price: 9.9, inStock: true },
+];
+
+function Price({ amount, currency = "€" }) {
+  return <span className="price">{currency}{amount.toFixed(2)}</span>;
+}
+
+function ProductCard({ product }) {
+  return (
+    <li style={{ opacity: product.inStock ? 1 : 0.5 }}>
+      <b>{product.name}</b> · <Price amount={product.price} />
+      {!product.inStock && <em> (sold out)</em>}
+    </li>
+  );
+}
+
+function App() {
+  const available = products.filter((p) => p.inStock).length;
+  return (
+    <>
+      <h2>Our shop</h2>
+      <p>{available} of {products.length} products in stock</p>
+      <ul>
+        {products.map((p) => <ProductCard key={p.id} product={p} />)}
+      </ul>
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+</Dom>
+
+Two patterns to notice:
+
+- **Lists** are made with `map`, and each item needs a **`key`** that is unique among its siblings and stable over time, usually an id from your data. React uses keys to match items between renders. Avoid array indexes as keys when items can be reordered or removed.
+- **Conditional rendering** is plain JavaScript: `cond && <X />` shows X only when `cond` is true, and `cond ? <A /> : <B />` chooses. (Careful: `count && <X />` shows `0` when count is 0; use `count > 0 && …`.)
+
+## State with useState
+
+Props come from outside; **state** is data a component owns and changes over time. `useState(initial)` returns the current value and a function to change it. Calling the setter **re-renders** the component with the new value: you never change the page yourself.
+
+<Dom title="State, events and a controlled input" mode="react" height="230">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function Counter() {
+  const [count, setCount] = useState(0);
+  return (
+    <p>
+      <button onClick={() => setCount(count - 1)} disabled={count === 0}>−</button>
+      <b> {count} </b>
+      <button onClick={() => setCount((c) => c + 1)}>+</button>
+    </p>
+  );
+}
+
+function NameForm() {
+  const [name, setName] = useState("");
+  const [saved, setSaved] = useState([]);
+  function handleSubmit(e) {
+    e.preventDefault();                       // stop the browser's own form submit
+    if (!name.trim()) return;
+    setSaved([...saved, name.trim()]);        // a new array, never saved.push(…)
+    setName("");
+  }
+  return (
+    <form onSubmit={handleSubmit}>
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Add a name" />
+      <button>Add</button> <small>{name.length}/20</small>
+      <ul>{saved.map((n, i) => <li key={i}>{n}</li>)}</ul>
+    </form>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<><Counter /><NameForm /></>);
+```
+
+</Dom>
+
+Rules of state that trip everyone up at first:
+
+- **Never mutate state.** Make a new value: `[...items, x]`, `items.filter(…)`, `{ ...user, name }`. React compares old and new by reference, so changing an array in place won't re-render.
+- **The setter doesn't change the variable right away**; `count` keeps its value until the next render. When the new value depends on the old, pass a function: `setCount((c) => c + 1)`.
+- **Hooks** (functions starting with `use`) must be called at the top level of a component, in the same order every render: not inside `if`s or loops.
+
+A **controlled input** takes its `value` from state and reports every change through `onChange`, so React state is the single source of truth: you can validate, format or clear the input just by changing state.
+
+## Lifting state up
+
+When two components need the same data, move the state to their closest common parent and pass it down: the value as a prop, and a function to change it as another prop. That's **lifting state up**, and it's how components talk to each other.
+
+<Dom title="Build: a product filter" mode="react" height="300">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+const PRODUCTS = [
+  { id: 1, name: "Green tea", category: "drinks", price: 4.5, inStock: true },
+  { id: 2, name: "Black tea", category: "drinks", price: 3.9, inStock: false },
+  { id: 3, name: "Jasmine rice", category: "food", price: 3.2, inStock: true },
+  { id: 4, name: "Olive oil", category: "food", price: 9.9, inStock: true },
+  { id: 5, name: "Teapot", category: "kitchen", price: 24, inStock: true },
+];
+
+function SearchBar({ query, onQueryChange, onlyInStock, onOnlyInStockChange, category, onCategoryChange }) {
+  return (
+    <div>
+      <input value={query} onChange={(e) => onQueryChange(e.target.value)} placeholder="Search…" />{" "}
+      <select value={category} onChange={(e) => onCategoryChange(e.target.value)}>
+        {["all", "drinks", "food", "kitchen"].map((c) => <option key={c}>{c}</option>)}
+      </select>{" "}
+      <label><input type="checkbox" checked={onlyInStock} onChange={(e) => onOnlyInStockChange(e.target.checked)} /> in stock only</label>
+    </div>
+  );
+}
+
+function ProductTable({ products }) {
+  if (products.length === 0) return <p><em>No matching products.</em></p>;
+  return (
+    <table>
+      <tbody>
+        {products.map((p) => (
+          <tr key={p.id} style={{ color: p.inStock ? "inherit" : "gray" }}>
+            <td>{p.name}</td><td>{p.category}</td><td>€{p.price.toFixed(2)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function FilterableProducts() {
+  const [query, setQuery] = useState("");
+  const [onlyInStock, setOnlyInStock] = useState(false);
+  const [category, setCategory] = useState("all");
+  const shown = PRODUCTS.filter((p) =>
+    p.name.toLowerCase().includes(query.toLowerCase()) &&
+    (!onlyInStock || p.inStock) &&
+    (category === "all" || p.category === category));
+  return (
+    <>
+      <SearchBar query={query} onQueryChange={setQuery} onlyInStock={onlyInStock} onOnlyInStockChange={setOnlyInStock}
+                 category={category} onCategoryChange={setCategory} />
+      <p>{shown.length} of {PRODUCTS.length} products</p>
+      <ProductTable products={shown} />
+    </>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<FilterableProducts />);
+```
+
+</Dom>
+
+Notice that `shown` isn't state: it's **derived** from state on every render. Keep the least state you can, and compute everything else. Storing the filtered list in state too would let the two disagree, the exact bug from station R1.
+
+<Callout kind="tip" title="Thinking in React">
+React's own guide suggests five steps: break the UI into components, build a static version from props, find the minimal state, decide which component owns each piece, then add the callbacks that let children change it. It's exactly what the build above does.
+</Callout>
+
+## Challenges
+
+<DomCh mode="react" ask="Finish `Stepper`: it shows a number (starting at the `start` prop) in a `&lt;b&gt;`, a `−` button that subtracts `step` but never goes below 0 (disable it at 0), a `+` button that adds `step`, and a `Reset` button back to `start`. Use state.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function Stepper({ start = 0, step = 1 }) {
+  let value = start;
+  return (
+    <p>
+      <button onClick={() => (value -= step)}>−</button>
+      <b>{value}</b>
+      <button onClick={() => (value += step)}>+</button>
+    </p>
+  );
+}
+createRoot(document.getElementById("root")).render(<Stepper start={4} step={2} />);
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function Stepper({ start = 0, step = 1 }) {
+  const [value, setValue] = useState(start);
+  return (
+    <p>
+      <button onClick={() => setValue((v) => Math.max(0, v - step))} disabled={value === 0}>−</button>
+      <b>{value}</b>
+      <button onClick={() => setValue((v) => v + step)}>+</button>
+      <button onClick={() => setValue(start)}>Reset</button>
+    </p>
+  );
+}
+createRoot(document.getElementById("root")).render(<Stepper start={4} step={2} />);
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const btn = (t) => [...document.querySelectorAll("button")].find((b) => b.textContent === t);
+const read = () => document.querySelector("b")?.textContent;
+const out = [read()];
+btn("+").click(); await tick(); out.push(read());
+for (let i = 0; i < 5; i++) { btn("−").click(); await tick(); }
+out.push(read(), btn("−").disabled);
+btn("Reset")?.click(); await tick(); out.push(read());
+return out;
+```
+
+</DomCh>
+
+<DomCh mode="react" ask="Finish the to-do list: the form adds a task (ignore empty text, clear the input after adding), each task is an `&lt;li&gt;` whose click toggles it done (add `className=&quot;done&quot;`), and the heading shows how many are left, like `2 left`. Keep the tasks in state as an array of `&#123; id, text, done &#125;` and never mutate it.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function Todos() {
+  const [tasks, setTasks] = useState([]);
+  const [text, setText] = useState("");
+  function add(e) {
+    e.preventDefault();
+    tasks.push({ id: Date.now(), text, done: false });
+  }
+  return (
+    <form onSubmit={add}>
+      <h3>{tasks.length} left</h3>
+      <input value={text} onChange={(e) => setText(e.target.value)} />
+      <button>Add</button>
+      <ul>{tasks.map((t) => <li key={t.id}>{t.text}</li>)}</ul>
+    </form>
+  );
+}
+createRoot(document.getElementById("root")).render(<Todos />);
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+let nextId = 1;
+function Todos() {
+  const [tasks, setTasks] = useState([]);
+  const [text, setText] = useState("");
+  function add(e) {
+    e.preventDefault();
+    if (!text.trim()) return;
+    setTasks([...tasks, { id: nextId++, text: text.trim(), done: false }]);
+    setText("");
+  }
+  const toggle = (id) => setTasks(tasks.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+  return (
+    <form onSubmit={add}>
+      <h3>{tasks.filter((t) => !t.done).length} left</h3>
+      <input value={text} onChange={(e) => setText(e.target.value)} />
+      <button>Add</button>
+      <ul>{tasks.map((t) => <li key={t.id} className={t.done ? "done" : ""} onClick={() => toggle(t.id)}>{t.text}</li>)}</ul>
+    </form>
+  );
+}
+createRoot(document.getElementById("root")).render(<Todos />);
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const input = document.querySelector("input");
+const type = (v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); };
+const submit = () => document.querySelector("button").click();
+for (const t of ["Tea", "  ", "Rice", "Oil"]) { type(t); await tick(); submit(); await tick(); }
+document.querySelectorAll("li")[1]?.click(); await tick();
+const lis = [...document.querySelectorAll("li")].map((li) => li.textContent + (li.className ? "*" : ""));
+return [document.querySelector("h3").textContent, lis, input.value];
+```
+
+</DomCh>
+
+<DomCh mode="react" ask="Split this into components and lift the state up: `App` keeps the selected colour in state and passes it to `Swatches` (which calls `onPick(colour)` when a swatch button is clicked) and to `Preview` (a `&lt;div id=&quot;preview&quot;&gt;` showing `Selected: COLOUR` with that background). The swatch for the selected colour gets `aria-pressed=&quot;true&quot;`.">
+
+```html
+<div id="root"></div>
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+const COLOURS = ["tomato", "gold", "teal"];
+function Swatches() {
+  const [picked, setPicked] = useState("tomato");
+  return <div>{COLOURS.map((c) => <button key={c} onClick={() => setPicked(c)}>{c}</button>)}</div>;
+}
+function Preview() {
+  return <div id="preview">Selected: ?</div>;
+}
+function App() {
+  return <><Swatches /><Preview /></>;
+}
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+```js
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+const COLOURS = ["tomato", "gold", "teal"];
+function Swatches({ selected, onPick }) {
+  return (
+    <div>
+      {COLOURS.map((c) => (
+        <button key={c} aria-pressed={c === selected} onClick={() => onPick(c)}>{c}</button>
+      ))}
+    </div>
+  );
+}
+function Preview({ colour }) {
+  return <div id="preview" style={{ background: colour, padding: 12 }}>Selected: {colour}</div>;
+}
+function App() {
+  const [colour, setColour] = useState("tomato");
+  return <><Swatches selected={colour} onPick={setColour} /><Preview colour={colour} /></>;
+}
+createRoot(document.getElementById("root")).render(<App />);
+```
+
+```js
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const p = () => document.getElementById("preview");
+const out = [p().textContent];
+[...document.querySelectorAll("button")].find((b) => b.textContent === "teal").click(); await tick();
+out.push(p().textContent, p().style.background, [...document.querySelectorAll("button")].map((b) => b.getAttribute("aria-pressed")).join(","));
+return out;
+```
+
+</DomCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What is a React component?", ["A class you must extend", "A function, named with a capital letter, that returns JSX", "An HTML file", "A CSS module"], 1, "Function components are the modern standard."],
+  ["Which JSX attribute sets an element's CSS class?", ["class", "className", "cssClass", "styleClass"], 1, "class is a reserved word in JavaScript."],
+  ["Why do list items need a `key`?", ["For CSS", "So React can match items between renders", "It's the element's id", "To sort them"], 1, "Use a stable id from your data."],
+  ["Why does `items.push(x); setItems(items)` fail to update the page?", ["push is slow", "The array is the same object, so React sees no change", "setItems needs a string", "Arrays can't be state"], 1, "Make a new array: setItems([...items, x])."],
+  ["Two sibling components need the same data. Where should the state live?", ["In both", "In their closest common parent, passed down as props", "In a global variable", "In the first sibling"], 1, "That's lifting state up."],
+]} />
+
+## Exercises
+
+### 1. A product filter in a Vite project
+Create a React project with Vite and rebuild the station's product filter there, with each component in its own file. Add sorting by price (a select), a "clear filters" button, and highlight the matching part of each name.
+
+### 2. A small quiz app
+Build a quiz component that shows one question at a time from an array, records answers in state, shows a score at the end, and has a "try again" button. Make the answer buttons keyboard-accessible.
+
+### 3. Read the docs' tutorial
+Work through the tic-tac-toe tutorial on react.dev. When it asks you to lift state up, compare the steps with the colour picker challenge on this page.

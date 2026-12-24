@@ -37,7 +37,7 @@ export function consoleBox(box) {
       if (first) { box.innerHTML = ''; first = false; }
       const d = document.createElement('div'); d.className = 'cl ' + k; d.textContent = s; box.appendChild(d);
     },
-    note(s) { const d = document.createElement('div'); d.className = 'cl cnt'; d.textContent = s; box.appendChild(d); },
+    note(s) { if (first) { box.innerHTML = ''; first = false; } const d = document.createElement('div'); d.className = 'cl cnt'; d.textContent = s; box.appendChild(d); },
   };
 }
 

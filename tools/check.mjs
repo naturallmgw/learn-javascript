@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { RUNTIME } from '../src/scripts/runtime.js';
 import { page } from '../src/scripts/page.js';
 import { makeCompiler } from '../src/scripts/tscompile.js';
@@ -79,6 +80,16 @@ export function runNode(code, { check, stdin, argv, env, limit = 12000 } = {}) {
 }
 const nodeOpts = (a) => ({ stdin: typeof a.stdin !== 'string' ? undefined : a.stdin.replace(/\\n/g, '\n'), argv: typeof a.argv === 'string' ? a.argv.split(/\s+/).filter(Boolean) : [], env: typeof a.env === 'string' ? Object.fromEntries(a.env.split(/\s+/).filter(Boolean).map((kv) => kv.split('='))) : {} });
 
+// React and Vue page labs can't run in jsdom (they load the libraries from esm.sh), so the checker
+// compiles their JSX with Sucrase and asks Node to parse the result; behaviour is checked live.
+function moduleSyntax(code, mode) {
+  let out = code;
+  if (mode === 'react') { try { out = req('sucrase').transform(code, { transforms: ['jsx'], jsxRuntime: 'automatic', production: true }).code; } catch (e) { return 'JSX: ' + e.message; } }
+  const f = path.join(fs.mkdtempSync('/tmp/modchk-'), 'm.mjs');
+  fs.writeFileSync(f, out);
+  const r = spawnSync(process.execPath, ['--check', f], { encoding: 'utf8' });
+  return r.status ? (r.stderr.split('\n').find((l) => /Error/.test(l)) || r.stderr).trim() : null;
+}
 function runPage(parts, limit = 6000) {
   return new Promise((resolve) => {
     if (!JSDOM) return resolve({ out: [], skipped: true });
@@ -218,6 +229,7 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   }
   for (const b of blocksOf(src, 'Dom')) {
     labs++;
+    if (b.a.mode) { const names = (b.a.parts || 'html js').split(/\s+/); const e = moduleSyntax(b.code[names.indexOf('js')] ?? '', b.a.mode); if (e) err(`${b.a.mode} lab at line ${b.line}: ${e}`); continue; }
     if (b.a.nocheck || !JSDOM) continue;
     const names = (b.a.parts || 'html js').split(/\s+/);
     const p = Object.fromEntries(names.map((n, i) => [n, b.code[i] ?? '']));
@@ -228,6 +240,7 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   }
   for (const b of blocksOf(src, 'DomCh')) {
     chs++;
+    if (b.a.mode) { const names = (b.a.parts || 'html start sol check').split(/\s+/); for (const part of ['start', 'sol']) { const e = moduleSyntax(b.code[names.indexOf(part)] ?? '', b.a.mode); if (e) err(`${b.a.mode} challenge ${part} at line ${b.line}: ${e}`); } if (!b.a.ask) err(`challenge at line ${b.line} has no ask`); if (names.length !== b.code.length) err(`challenge at line ${b.line} has ${b.code.length} code blocks, expected ${names.length}`); continue; }
     if (!JSDOM) continue;
     const names = (b.a.parts || 'html start sol check').split(/\s+/);
     const p = Object.fromEntries(names.map((n, i) => [n, b.code[i]]));
