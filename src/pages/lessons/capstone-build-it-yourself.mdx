@@ -1,0 +1,746 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: build it yourself"
+track: x
+module: x6
+meta: "about 110 minutes · the observer pattern · an EventEmitter with on, off, once and emit · a store with a reducer, subscriptions and selectors · a Promise built from the specification · microtasks and thenables · a test runner with describe, test, expect and timeouts · signals and automatic dependency tracking · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The last stop on The Loop takes the tools you've used all along and builds them from nothing: an event emitter, a store, a Promise and a test runner, each in under a hundred lines, with the test runner proving the other three. Nothing here is meant to replace the real libraries. It's meant to make them stop being magic."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x6-libs" wide caption="Four small libraries, and the big tools each one explains. They're short because the ideas are small; the real libraries are long because of the edge cases, speed and error messages around those ideas." />
+
+## Why rebuild what already exists?
+
+You'll never ship your own Promise. But after writing one, "why did this `then` run after that `console.log`?" has an answer you can see. The same goes for the others:
+
+| You build | The idea | Where you've met it |
+|---|---|---|
+| `EventEmitter` | the **observer** pattern: things subscribe and get told when something happens | Node's streams and servers, `addEventListener`, station K7 |
+| `createStore` | state changes only through a **reducer**; subscribers are told after each change | `useReducer` (station S3), Redux, Zustand |
+| `MyPromise` | a value that arrives later, with callbacks run as **microtasks** | `fetch`, `async`/`await`, the whole Green line |
+| `test()` | run functions, catch what they throw, report | `node:test` (Y4), Vitest, Jest |
+
+The rule for this capstone: no libraries, and plain JavaScript you already know. Classes with private fields (`#listeners`), closures, `Set` and `Map`, `queueMicrotask`.
+
+## Step 1: an event emitter and a store
+
+An **event emitter** keeps a list of functions for each event name. `on` adds one, `off` removes it, `emit` calls them all with the arguments. Two details separate a working emitter from a buggy one:
+
+- `emit` loops over a **copy** of the list, because a listener may remove itself (that's exactly what `once` does) while the loop is running.
+- `once` wraps the function, so `off` must also find a listener by its original function. Node does the same with a `listener` property.
+
+A **store** is an emitter with one event, "the state changed", plus a rule about how state may change: only by `dispatch(action)`, which asks a pure **reducer** for the next state. If the reducer returns the same object, nothing changed and nobody is told. `select` adds what React-Redux and Zustand's selectors do: a listener that only fires when *its* part of the state changes.
+
+<Js title="Step 1: EventEmitter and createStore">
+
+```js
+// ===== EventEmitter: the observer pattern behind Node's events and the DOM's =====
+class EventEmitter {
+  #listeners = new Map();                              // event name → array of functions
+
+  on(event, fn) {
+    if (!this.#listeners.has(event)) this.#listeners.set(event, []);
+    this.#listeners.get(event).push(fn);
+    return () => this.off(event, fn);                  // handy: a function that unsubscribes
+  }
+  off(event, fn) {
+    const list = this.#listeners.get(event);
+    if (!list) return;
+    const i = list.findIndex((l) => l === fn || l.original === fn);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.#listeners.delete(event);
+  }
+  once(event, fn) {
+    const wrapper = (...args) => { this.off(event, wrapper); fn(...args); };
+    wrapper.original = fn;                             // so off(event, fn) still finds it
+    return this.on(event, wrapper);
+  }
+  emit(event, ...args) {
+    const list = this.#listeners.get(event);
+    if (!list) {
+      if (event === "error") throw args[0];            // like Node: an unheard error is fatal
+      return false;
+    }
+    for (const fn of [...list]) fn(...args);           // a copy: listeners may remove themselves
+    return true;
+  }
+  listenerCount(event) { return this.#listeners.get(event)?.length ?? 0; }
+}
+// ===== createStore: the idea behind Redux, Zustand and every "store" =====
+function createStore(reducer, initialState) {
+  let state = initialState;
+  const listeners = new Set();
+  const store = {
+    getState: () => state,
+    dispatch(action) {
+      const next = reducer(state, action);
+      if (next !== state) {                            // reducers return the same object when nothing changed
+        state = next;
+        for (const listener of [...listeners]) listener(state, action);
+      }
+      return action;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    // Call onChange only when the selected part of the state changes.
+    select(selector, onChange) {
+      let last = selector(state);
+      return store.subscribe((s) => {
+        const value = selector(s);
+        if (!Object.is(value, last)) { const prev = last; last = value; onChange(value, prev); }
+      });
+    },
+  };
+  return store;
+}
+
+// ----- trying the emitter -----
+const shop = new EventEmitter();
+const stopLogging = shop.on("order", (item, qty) => console.log(`order: ${qty} × ${item}`));
+shop.once("order", () => console.log("first order of the day! 🎉"));
+shop.emit("order", "tea", 2);
+shop.emit("order", "rice", 1);
+stopLogging();
+console.log("anyone listening now?", shop.emit("order", "milk", 3), "· listeners:", shop.listenerCount("order"));
+try { shop.emit("error", new Error("the till is broken")); } catch (err) { console.log("unheard error thrown:", err.message); }
+
+// ----- trying the store -----
+function cart(state, action) {
+  switch (action.type) {
+    case "added": return { ...state, items: [...state.items, action.item], total: state.total + action.item.price };
+    case "couponSet": return { ...state, coupon: action.code };
+    case "cleared": return state.items.length ? { ...state, items: [], total: 0 } : state;   // nothing to clear: same object
+    default: return state;
+  }
+}
+const store = createStore(cart, { items: [], total: 0, coupon: null });
+store.subscribe((s, action) => console.log(`[${action.type}] ${s.items.length} items, ${s.total} taka`));
+const stopTotal = store.select((s) => s.total, (now, before) => console.log(`  total changed from ${before} to ${now}`));
+store.dispatch({ type: "added", item: { name: "Tea", price: 120 } });
+store.dispatch({ type: "couponSet", code: "EID10" });   // total didn't change: no "total changed" line
+store.dispatch({ type: "added", item: { name: "Rice", price: 90 } });
+store.dispatch({ type: "cleared" });
+store.dispatch({ type: "cleared" });                     // no change at all: nobody is told
+stopTotal();
+console.log("final state:", store.getState());
+```
+
+</Js>
+
+Notice what `select` saved: "total changed" didn't print for the coupon, and the second "cleared" printed nothing at all because the reducer returned the same object. In a UI, that's the difference between redrawing everything on every change and redrawing only what changed.
+
+## Step 2: a Promise from the specification
+
+A promise is a box that starts **pending** and is settled exactly once, as **fulfilled** with a value or **rejected** with a reason. Everything else in the **Promises/A+** specification (which the built-in `Promise` follows) comes down to a few rules:
+
+1. **`then` returns a new promise**, resolved with whatever the callback returns, or rejected with whatever it throws. That's what makes chains work.
+2. **Callbacks always run later**, as microtasks (station G1), even if the promise is already settled. Code after `.then(...)` always runs first; there's no "sometimes now, sometimes later".
+3. **A missing callback passes the result along**, which is how one `.catch` at the end handles an error from any step.
+4. **Resolving with a "thenable"** (anything with a `then` method, including another promise) **adopts its result** instead of fulfilling with the object itself. This is the *resolution procedure*, and it's why `await` works with any thenable.
+5. **Resolving a promise with itself** is an error, since it could never settle.
+
+<Js title="Step 2: MyPromise">
+
+```js
+// ===== MyPromise: the important parts of the Promises/A+ specification =====
+const PENDING = "pending", FULFILLED = "fulfilled", REJECTED = "rejected";
+
+class MyPromise {
+  #state = PENDING;
+  #value = undefined;
+  #handlers = [];                                      // then() calls made while still pending
+
+  constructor(executor) {
+    let done = false;                                  // resolve/reject work only once
+    const resolve = (value) => { if (!done) { done = true; this.#resolveWith(value); } };
+    const reject = (reason) => { if (!done) { done = true; this.#settle(REJECTED, reason); } };
+    try { executor(resolve, reject); } catch (err) { reject(err); }
+  }
+
+  // Resolving with a promise (or anything with a then method) adopts its result.
+  #resolveWith(x) {
+    if (x === this) return this.#settle(REJECTED, new TypeError("A promise can't be resolved with itself"));
+    if (x !== null && (typeof x === "object" || typeof x === "function")) {
+      let then;
+      try { then = x.then; } catch (err) { return this.#settle(REJECTED, err); }
+      if (typeof then === "function") {
+        let called = false;
+        try {
+          then.call(x,
+            (y) => { if (!called) { called = true; this.#resolveWith(y); } },
+            (r) => { if (!called) { called = true; this.#settle(REJECTED, r); } });
+        } catch (err) {
+          if (!called) { called = true; this.#settle(REJECTED, err); }
+        }
+        return;
+      }
+    }
+    this.#settle(FULFILLED, x);
+  }
+
+  #settle(state, value) {
+    if (this.#state !== PENDING) return;
+    this.#state = state;
+    this.#value = value;
+    for (const h of this.#handlers) this.#run(h);
+    this.#handlers = [];
+  }
+
+  // Callbacks always run later, as microtasks: never in the middle of the caller's code.
+  #run({ onFulfilled, onRejected, resolve, reject }) {
+    queueMicrotask(() => {
+      const callback = this.#state === FULFILLED ? onFulfilled : onRejected;
+      if (typeof callback !== "function") {            // no handler: pass the result down the chain
+        return this.#state === FULFILLED ? resolve(this.#value) : reject(this.#value);
+      }
+      try { resolve(callback(this.#value)); } catch (err) { reject(err); }
+    });
+  }
+
+  then(onFulfilled, onRejected) {
+    return new MyPromise((resolve, reject) => {
+      const handler = { onFulfilled, onRejected, resolve, reject };
+      if (this.#state === PENDING) this.#handlers.push(handler);
+      else this.#run(handler);
+    });
+  }
+  catch(onRejected) { return this.then(undefined, onRejected); }
+  finally(fn) {
+    return this.then(
+      (value) => MyPromise.resolve(fn()).then(() => value),
+      (reason) => MyPromise.resolve(fn()).then(() => { throw reason; }));
+  }
+  static resolve(value) { return value instanceof MyPromise ? value : new MyPromise((res) => res(value)); }
+  static reject(reason) { return new MyPromise((_, rej) => rej(reason)); }
+}
+
+// ----- it behaves like the real thing -----
+const order = [];
+new MyPromise((resolve) => { order.push("executor runs at once"); resolve("A"); })
+  .then((v) => { order.push(`then got ${v}`); return v + "B"; })
+  .then((v) => { order.push(`then got ${v}`); throw new Error("oops"); })
+  .then(() => order.push("skipped: the chain is rejected"))
+  .catch((err) => { order.push(`catch got ${err.message}`); return "recovered"; })
+  .finally(() => order.push("finally runs either way"))
+  .then((v) => order.push(`after finally: ${v}`));
+order.push("sync code finishes first");
+
+// Resolving with another promise (even a real one) adopts its result.
+MyPromise.resolve(Promise.resolve(42)).then((v) => order.push(`adopted a real promise: ${v}`));
+
+// await works with anything that has a then method.
+const slow = new MyPromise((resolve) => setTimeout(() => resolve("tea is ready"), 50));
+console.log("awaited:", await slow);
+order.forEach((line, i) => console.log(i + 1, line));
+
+// Same order as the built-in Promise, interleaved:
+const mixed = [];
+MyPromise.resolve().then(() => mixed.push("my 1")).then(() => mixed.push("my 2"));
+Promise.resolve().then(() => mixed.push("real 1")).then(() => mixed.push("real 2"));
+await new Promise((r) => setTimeout(r));
+console.log("interleaved:", mixed.join(" → "));
+
+const self = MyPromise.resolve(1).then(() => self);
+self.catch((err) => console.log("self-resolution:", err.constructor.name, err.message));
+```
+
+</Js>
+
+The two promises interleave exactly like the built-in one: each `then` callback schedules the next as a new microtask, so two chains take turns. And `await` worked on a `MyPromise` without any special support, because `await` only needs a `then` method.
+
+<Callout kind="deep" title="What the real Promise adds">
+The built-in Promise also tracks rejections nobody handled (the "unhandled rejection" warning in browsers and the crash in Node), has `all`, `allSettled`, `race`, `any`, `withResolvers` and `try`, and is optimised so that `await` costs almost nothing. The official Promises/A+ test suite has about 870 tests; the version here passes the ones about the rules above.
+</Callout>
+
+## Step 3: a test runner that proves the others
+
+A test runner is a list of named functions and a loop. `test(name, fn)` only *records* the test; `run()` calls each one, `await`s it in case it's async, and counts it as failed if it throws. `expect(value)` returns an object whose methods throw an `AssertionError` with a helpful message when the value is wrong. `describe` just adds a prefix to the names, and a timeout stops a test that never finishes from hanging the run.
+
+Then the payoff: 14 tests for the three libraries above, run by the fourth.
+
+<Js title="Build: test(), and a test suite for all three libraries">
+
+```js
+// ===== test(): a test runner in 50 lines =====
+class AssertionError extends Error { name = "AssertionError"; }
+const tests = [];
+const suites = [];
+const describe = (name, fn) => { suites.push(name); fn(); suites.pop(); };
+const test = (name, fn) => tests.push({ name: [...suites, name].join(" › "), fn });
+const show = (v) => (typeof v === "string" ? JSON.stringify(v) : v instanceof Error ? `${v.name}: ${v.message}` : JSON.stringify(v) ?? String(v));
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);   // challenge 1 writes a real deepEqual
+
+function expect(actual) {
+  const fail = (message) => { throw new AssertionError(message); };
+  return {
+    toBe: (expected) => Object.is(actual, expected) || fail(`expected ${show(expected)}, got ${show(actual)}`),
+    toEqual: (expected) => equal(actual, expected) || fail(`expected ${show(expected)},\n      got ${show(actual)}`),
+    toThrow(text = "") {
+      try { actual(); } catch (err) { return String(err?.message).includes(text) || fail(`threw "${err?.message}", expected "${text}"`); }
+      fail("expected the function to throw");
+    },
+    async toReject(text = "") {
+      try { await actual; } catch (err) { return String(err?.message).includes(text) || fail(`rejected with "${err?.message}", expected "${text}"`); }
+      fail("expected the promise to reject");
+    },
+  };
+}
+
+async function run() {
+  let passed = 0, failed = 0;
+  const start = performance.now();
+  for (const t of tests) {
+    try {
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new AssertionError("timed out after 1 s")), 1000); });
+      await Promise.race([t.fn(), timeout]).finally(() => clearTimeout(timer));
+      passed++;
+      console.log(`✔ ${t.name}`);
+    } catch (err) {
+      failed++;
+      console.log(`✖ ${t.name}\n    ${err instanceof AssertionError ? err.message : "threw " + show(err)}`);
+    }
+  }
+  console.log(`\n${passed} passed, ${failed} failed, ${Math.round(performance.now() - start)} ms`);
+}
+// ===== EventEmitter: the observer pattern behind Node's events and the DOM's =====
+class EventEmitter {
+  #listeners = new Map();                              // event name → array of functions
+
+  on(event, fn) {
+    if (!this.#listeners.has(event)) this.#listeners.set(event, []);
+    this.#listeners.get(event).push(fn);
+    return () => this.off(event, fn);                  // handy: a function that unsubscribes
+  }
+  off(event, fn) {
+    const list = this.#listeners.get(event);
+    if (!list) return;
+    const i = list.findIndex((l) => l === fn || l.original === fn);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.#listeners.delete(event);
+  }
+  once(event, fn) {
+    const wrapper = (...args) => { this.off(event, wrapper); fn(...args); };
+    wrapper.original = fn;                             // so off(event, fn) still finds it
+    return this.on(event, wrapper);
+  }
+  emit(event, ...args) {
+    const list = this.#listeners.get(event);
+    if (!list) {
+      if (event === "error") throw args[0];            // like Node: an unheard error is fatal
+      return false;
+    }
+    for (const fn of [...list]) fn(...args);           // a copy: listeners may remove themselves
+    return true;
+  }
+  listenerCount(event) { return this.#listeners.get(event)?.length ?? 0; }
+}
+// ===== createStore: the idea behind Redux, Zustand and every "store" =====
+function createStore(reducer, initialState) {
+  let state = initialState;
+  const listeners = new Set();
+  const store = {
+    getState: () => state,
+    dispatch(action) {
+      const next = reducer(state, action);
+      if (next !== state) {                            // reducers return the same object when nothing changed
+        state = next;
+        for (const listener of [...listeners]) listener(state, action);
+      }
+      return action;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    // Call onChange only when the selected part of the state changes.
+    select(selector, onChange) {
+      let last = selector(state);
+      return store.subscribe((s) => {
+        const value = selector(s);
+        if (!Object.is(value, last)) { const prev = last; last = value; onChange(value, prev); }
+      });
+    },
+  };
+  return store;
+}
+// ===== MyPromise: the important parts of the Promises/A+ specification =====
+const PENDING = "pending", FULFILLED = "fulfilled", REJECTED = "rejected";
+
+class MyPromise {
+  #state = PENDING;
+  #value = undefined;
+  #handlers = [];                                      // then() calls made while still pending
+
+  constructor(executor) {
+    let done = false;                                  // resolve/reject work only once
+    const resolve = (value) => { if (!done) { done = true; this.#resolveWith(value); } };
+    const reject = (reason) => { if (!done) { done = true; this.#settle(REJECTED, reason); } };
+    try { executor(resolve, reject); } catch (err) { reject(err); }
+  }
+
+  // Resolving with a promise (or anything with a then method) adopts its result.
+  #resolveWith(x) {
+    if (x === this) return this.#settle(REJECTED, new TypeError("A promise can't be resolved with itself"));
+    if (x !== null && (typeof x === "object" || typeof x === "function")) {
+      let then;
+      try { then = x.then; } catch (err) { return this.#settle(REJECTED, err); }
+      if (typeof then === "function") {
+        let called = false;
+        try {
+          then.call(x,
+            (y) => { if (!called) { called = true; this.#resolveWith(y); } },
+            (r) => { if (!called) { called = true; this.#settle(REJECTED, r); } });
+        } catch (err) {
+          if (!called) { called = true; this.#settle(REJECTED, err); }
+        }
+        return;
+      }
+    }
+    this.#settle(FULFILLED, x);
+  }
+
+  #settle(state, value) {
+    if (this.#state !== PENDING) return;
+    this.#state = state;
+    this.#value = value;
+    for (const h of this.#handlers) this.#run(h);
+    this.#handlers = [];
+  }
+
+  // Callbacks always run later, as microtasks: never in the middle of the caller's code.
+  #run({ onFulfilled, onRejected, resolve, reject }) {
+    queueMicrotask(() => {
+      const callback = this.#state === FULFILLED ? onFulfilled : onRejected;
+      if (typeof callback !== "function") {            // no handler: pass the result down the chain
+        return this.#state === FULFILLED ? resolve(this.#value) : reject(this.#value);
+      }
+      try { resolve(callback(this.#value)); } catch (err) { reject(err); }
+    });
+  }
+
+  then(onFulfilled, onRejected) {
+    return new MyPromise((resolve, reject) => {
+      const handler = { onFulfilled, onRejected, resolve, reject };
+      if (this.#state === PENDING) this.#handlers.push(handler);
+      else this.#run(handler);
+    });
+  }
+  catch(onRejected) { return this.then(undefined, onRejected); }
+  finally(fn) {
+    return this.then(
+      (value) => MyPromise.resolve(fn()).then(() => value),
+      (reason) => MyPromise.resolve(fn()).then(() => { throw reason; }));
+  }
+  static resolve(value) { return value instanceof MyPromise ? value : new MyPromise((res) => res(value)); }
+  static reject(reason) { return new MyPromise((_, rej) => rej(reason)); }
+}
+
+// ===== the tests: each library proved by the fourth =====
+describe("EventEmitter", () => {
+  test("calls listeners in order with the arguments", () => {
+    const e = new EventEmitter(), got = [];
+    e.on("x", (a, b) => got.push(["first", a, b]));
+    e.on("x", (a) => got.push(["second", a]));
+    expect(e.emit("x", 1, 2)).toBe(true);
+    expect(got).toEqual([["first", 1, 2], ["second", 1]]);
+  });
+  test("once listeners run one time, and off can remove them first", () => {
+    const e = new EventEmitter();
+    let a = 0, b = 0;
+    const fnB = () => b++;
+    e.once("x", () => a++);
+    e.once("x", fnB);
+    e.off("x", fnB);
+    e.emit("x"); e.emit("x");
+    expect([a, b]).toEqual([1, 0]);
+  });
+  test("the function returned by on() unsubscribes", () => {
+    const e = new EventEmitter();
+    const stop = e.on("x", () => {});
+    stop();
+    expect(e.listenerCount("x")).toBe(0);
+    expect(e.emit("x")).toBe(false);
+  });
+  test("an error event with no listener throws", () => {
+    expect(() => new EventEmitter().emit("error", new Error("boom"))).toThrow("boom");
+  });
+});
+
+describe("createStore", () => {
+  const counter = (s, a) => (a.type === "inc" ? { n: s.n + 1 } : s);
+  test("dispatch runs the reducer and tells subscribers", () => {
+    const store = createStore(counter, { n: 0 }), seen = [];
+    store.subscribe((s) => seen.push(s.n));
+    store.dispatch({ type: "inc" }); store.dispatch({ type: "inc" });
+    expect(seen).toEqual([1, 2]);
+    expect(store.getState()).toEqual({ n: 2 });
+  });
+  test("an action that changes nothing tells nobody", () => {
+    const store = createStore(counter, { n: 0 });
+    let calls = 0;
+    store.subscribe(() => calls++);
+    store.dispatch({ type: "unknown" });
+    expect(calls).toBe(0);
+  });
+  test("select() only fires when its part changes", () => {
+    const reducer = (s, a) => ({ ...s, [a.key]: a.value });
+    const store = createStore(reducer, { name: "Ana", theme: "light" }), seen = [];
+    store.select((s) => s.theme, (now, before) => seen.push(`${before}→${now}`));
+    store.dispatch({ key: "name", value: "Ben" });
+    store.dispatch({ key: "theme", value: "dark" });
+    expect(seen).toEqual(["light→dark"]);
+  });
+});
+
+describe("MyPromise", () => {
+  test("then receives the value, later and never at once", async () => {
+    const log = [];
+    const p = MyPromise.resolve(5).then((v) => log.push(v));
+    log.push("sync");
+    await p;
+    expect(log).toEqual(["sync", 5]);
+  });
+  test("chains transform values and skip to catch on errors", async () => {
+    const v = await MyPromise.resolve(2)
+      .then((x) => x * 10)
+      .then(() => { throw new Error("bad"); })
+      .then(() => "never")
+      .catch((e) => `caught ${e.message}`);
+    expect(v).toBe("caught bad");
+  });
+  test("resolve and reject only count once", async () => {
+    const p = new MyPromise((res, rej) => { res("first"); res("second"); rej(new Error("late")); });
+    expect(await p).toBe("first");
+  });
+  test("an executor that throws rejects the promise", async () => {
+    await expect(new MyPromise(() => { throw new Error("broken"); })).toReject("broken");
+  });
+  test("adopts the result of another promise or thenable", async () => {
+    const thenable = { then: (res) => setTimeout(() => res("from a thenable"), 10) };
+    expect(await MyPromise.resolve(thenable)).toBe("from a thenable");
+    expect(await new MyPromise((res) => res(Promise.resolve("from a real one")))).toBe("from a real one");
+  });
+  test("finally keeps the value and runs on rejection too", async () => {
+    let ran = 0;
+    expect(await MyPromise.resolve("kept").finally(() => ran++)).toBe("kept");
+    await expect(MyPromise.reject(new Error("still rejected")).finally(() => ran++)).toReject("still rejected");
+    expect(ran).toBe(2);
+  });
+  test("runs callbacks in the same order as the built-in Promise", async () => {
+    const log = [];
+    MyPromise.resolve().then(() => log.push("my 1")).then(() => log.push("my 2"));
+    Promise.resolve().then(() => log.push("real 1")).then(() => log.push("real 2"));
+    await new Promise((r) => setTimeout(r));
+    expect(log).toEqual(["my 1", "real 1", "my 2", "real 2"]);
+  });
+});
+
+await run();
+```
+
+</Js>
+
+Now break things on purpose and watch the right test fail: in `emit`, loop over `list` instead of `[...list]`; in `#run`, call the callback straight away instead of inside `queueMicrotask`; in the store, notify subscribers even when `next === state`. Each bug makes a specific test fail with a message that says what was expected. That's what a test suite is for.
+
+## Where to go from here
+
+You've finished The Loop: from your first `console.log` to building the tools that frameworks are made of. Some next steps, depending on what you enjoyed most:
+
+- **Front end:** build something real with React or Vue and ship it. Learn a CSS approach properly (modern CSS, or Tailwind), and accessibility in depth.
+- **Back end:** PostgreSQL, authentication with an identity provider, queues and background jobs, and deploying with containers.
+- **Full stack:** Next.js, React Router or SvelteKit, with a real database and sign-in.
+- **The language:** read the source of a small library you use (most are shorter than you think), and contribute a fix to open source.
+- **Games:** Phaser, or Three.js for 3D.
+
+## Challenges
+
+<JsCh ask="Write `deepEqual(a, b)` for the test runner's `toEqual`. Values that are `Object.is` equal are equal (so `NaN` equals `NaN`). Two arrays are equal when they have the same length and equal items; two `Date`s when they hold the same time; two plain objects when they have the same keys (in any order) with equal values. Everything else, including an array compared with an object, is not equal.">
+
+```js
+function deepEqual(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);   // fails on key order, NaN, Dates, undefined…
+}
+```
+
+```js
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
+}
+```
+
+```js
+return [
+  deepEqual({ a: 1, b: [1, 2, { c: 3 }] }, { b: [1, 2, { c: 3 }], a: 1 }),
+  deepEqual([1, 2], [1, 2, 3]),
+  deepEqual(NaN, NaN),
+  deepEqual({ a: undefined }, { b: undefined }),
+  deepEqual({ a: undefined }, {}),
+  deepEqual(new Date(2026, 0, 1), new Date(2026, 0, 1)),
+  deepEqual(new Date(2026, 0, 1), new Date(2026, 0, 2)),
+  deepEqual([], {}),
+  deepEqual({ 0: "x", length: 1 }, ["x"]),
+  deepEqual(null, {}),
+  deepEqual("1", 1),
+  deepEqual([[[]]], [[[]]]),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `promiseAll(items)` without using `Promise.all`, `allSettled`, `race` or `any`. It returns a promise for an array of the results in the same order as `items` (not the order they finish). Items that aren't promises count as already done. If any item rejects, reject with the first reason straight away. An empty list resolves to `[]`.">
+
+```js
+async function promiseAll(items) {
+  const results = [];
+  for (const item of items) results.push(await item);   // one after another: too slow, and late on errors
+  return results;
+}
+```
+
+```js
+function promiseAll(items) {
+  return new Promise((resolve, reject) => {
+    const list = [...items];
+    const results = new Array(list.length);
+    let left = list.length;
+    if (left === 0) return resolve(results);
+    list.forEach((item, i) => {
+      Promise.resolve(item).then((value) => {
+        results[i] = value;
+        if (--left === 0) resolve(results);
+      }, reject);                                   // the first rejection wins; later ones are ignored
+    });
+  });
+}
+```
+
+```js
+const later = (ms, value, fail) => new Promise((res, rej) => setTimeout(() => (fail ? rej(new Error(value)) : res(value)), ms));
+const t0 = Date.now();
+const out = [];
+out.push(await promiseAll([later(60, "slow"), later(10, "fast"), "plain", later(30, "middle")]));
+out.push(Date.now() - t0 < 110 ? "ran at the same time" : "ran one after another");
+const t1 = Date.now();
+out.push(await promiseAll([later(200, "slow"), later(20, "first failure", true), later(40, "second failure", true)]).catch((e) => e.message));
+out.push(Date.now() - t1 < 150 ? "rejected at once" : "rejected late");
+out.push(await promiseAll([]));
+out.push(await promiseAll(new Set([1, later(5, 2)])));
+return out;
+```
+
+</JsCh>
+
+<JsCh ask="Build **signals**, the reactive core of Solid, Vue, Preact Signals and Angular. `signal(initial)` returns an object whose `value` you read and set. `effect(fn)` runs `fn` at once and again whenever a signal it *read during its last run* changes to a different value (use `Object.is`); it returns a function that stops it. Track reads with a module-level `current` variable that holds the running effect, and before each run forget the effect's old signals, so a signal it stopped reading no longer triggers it. `computed` is already written on top of them.">
+
+```js
+let current = null;          // the effect that is running right now
+function signal(initial) {
+  return { value: initial }; // nobody hears about changes
+}
+function effect(fn) {
+  fn();
+  return () => {};
+}
+function computed(fn) {
+  const result = signal(undefined);
+  effect(() => { result.value = fn(); });
+  return { get value() { return result.value; } };
+}
+```
+
+```js
+let current = null;          // the effect that is running right now
+function signal(initial) {
+  let value = initial;
+  const subscribers = new Set();
+  return {
+    get value() {
+      if (current) { subscribers.add(current); current.sources.add(subscribers); }
+      return value;
+    },
+    set value(next) {
+      if (Object.is(next, value)) return;
+      value = next;
+      for (const e of [...subscribers]) e.run();
+    },
+  };
+}
+function effect(fn) {
+  const e = {
+    sources: new Set(),
+    run() {
+      for (const subs of e.sources) subs.delete(e);
+      e.sources.clear();
+      const outer = current;
+      current = e;
+      try { fn(); } finally { current = outer; }
+    },
+  };
+  e.run();
+  return () => { for (const subs of e.sources) subs.delete(e); e.sources.clear(); };
+}
+function computed(fn) {
+  const result = signal(undefined);
+  effect(() => { result.value = fn(); });
+  return { get value() { return result.value; } };
+}
+```
+
+```js
+const log = [];
+const first = signal("Ada"), last = signal("Lovelace"), showLast = signal(true);
+const stop = effect(() => log.push(showLast.value ? `${first.value} ${last.value}` : first.value));
+first.value = "Grace";
+last.value = "Hopper";
+showLast.value = false;
+last.value = "Ignored";      // no longer read by the effect
+first.value = "Alan";
+first.value = "Alan";        // same value: no run
+stop();
+first.value = "Nobody";      // stopped
+const n = signal(2), doubled = computed(() => n.value * 2), seen = [];
+effect(() => seen.push(doubled.value));
+n.value = 5;
+return [log, seen, doubled.value];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why does emit() loop over a copy of the listener list?", ["It's faster", "A listener may remove itself (as once does) while the loop is running", "Arrays can't be looped twice", "To sort the listeners"], 1, "Changing an array while looping over it skips items."],
+  ["A reducer gets an action it doesn't know. What should it return?", ["undefined", "A copy of the state", "The same state object, so the store knows nothing changed", "An error"], 2, "Same object means no change, so no subscriber runs."],
+  ["Promise.resolve(1).then(f) is called. When does f run?", ["Immediately", "As a microtask, after the code that's running now finishes", "After the next timer", "When the page loads"], 1, "Callbacks are never run synchronously."],
+  ["Why can you await a MyPromise without any special support?", ["MyPromise extends Promise", "await works with any object that has a then method", "await converts classes", "It can't be awaited"], 1, "Thenables are adopted by the resolution procedure."],
+  ["In the test runner, what makes a test fail?", ["Returning false", "Throwing (or rejecting), which run() catches and reports", "Logging an error", "Taking more than 1 ms"], 1, "Assertions throw; the runner catches."],
+]} />
+
+## Exercises
+
+### 1. Pass the real Promises/A+ tests
+Install the `promises-aplus-tests` package and run it against `MyPromise` (it needs a small adapter with `resolved`, `rejected` and `deferred`). Fix whatever fails, then add `MyPromise.all`, `allSettled`, `race` and `any`.
+
+### 2. Middleware for the store
+Add `applyMiddleware(store, ...middlewares)` in Redux's style, where a middleware is `store => next => action => …`. Write a logger that prints each action and the state after it, and a "thunk" middleware that lets you dispatch a function to do async work.
+
+### 3. A mini framework
+Combine signals with the DOM: write `h(tag, props, ...children)` that creates elements, where any prop or child given as a function is wrapped in an `effect` so it updates by itself when the signals it reads change. Rebuild the to-do app from Y1 with it. You've just written the core of Solid.js.
