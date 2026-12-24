@@ -86,7 +86,7 @@ if ($('.routes')) {
 
 // ---- copy buttons on code blocks (not the ones inside labs) ----
 $$('.prose pre.astro-code').forEach((pre) => {
-  if (pre.closest('.js-lab, .js-ch, .dom-lab, .dom-ch, .ts-lab, .ts-ch')) return;
+  if (pre.closest('.js-lab, .js-ch, .dom-lab, .dom-ch, .ts-lab, .ts-ch, .node-lab, .node-ch')) return;
   const b = document.createElement('button'); b.type = 'button'; b.className = 'copy'; b.textContent = 'Copy';
   b.addEventListener('click', () => {
     const ok = () => { b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Copy'), 1400); };

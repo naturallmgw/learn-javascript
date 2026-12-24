@@ -5,7 +5,7 @@ export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 // The code blocks written inside a lab in the lesson, as plain text, in order.
 export const blocks = (el) => $$('pre', el).map((p) => p.textContent.replace(/\n$/, ''));
 
-export const chNum = (el) => $$('.js-ch, .dom-ch, .ts-ch').indexOf(el) + 1;
+export const chNum = (el) => $$('.js-ch, .dom-ch, .ts-ch, .node-ch').indexOf(el) + 1;
 
 // Tab inserts two spaces (Shift + Tab or Esc then Tab leaves the editor), Ctrl or Cmd + Enter runs.
 export function editorKeys(ta, run) {
