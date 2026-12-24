@@ -1,0 +1,343 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Modules"
+track: e
+module: e1
+meta: "about 50 minutes · why modules · export and import · default and named exports · live bindings · modules run once · dynamic import() · CommonJS and require · import maps and import.meta · 5 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Real programs are split across many files. Modules are how JavaScript files share code without stepping on each other: each file keeps its own variables private and chooses exactly what to export. Welcome to the Purple line, which is about the tools of real projects. It starts here, with the building block they all rely on."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e1-graph" wide caption="An app is a graph of modules. The entry module imports others, which import others in turn. Each module runs once, keeps its own top-level variables private, and shares only what it exports." />
+
+## Why modules
+
+In the early web, every `<script>` shared one global scope. Two files that both declared a function called `format` silently overwrote each other, and the order of script tags mattered in fragile ways. People invented patterns to cope (wrapping files in functions, one global object per library), and then Node.js brought its own module system, CommonJS. Since ES2015, JavaScript has a standard one built in: **ES modules**, used by browsers, Node.js, Deno, Bun and every build tool.
+
+A module is simply a file that uses `import` or `export`. In it:
+
+- Top-level variables are **private to the file**. Nothing leaks into the global scope.
+- Code runs in **strict mode** automatically.
+- It runs **once**, the first time something imports it, however many files import it.
+- In a browser it's **deferred** (station O1), and it can use `await` at the top level.
+
+## export and import
+
+```js
+// format.js
+export const VAT = 0.2;                     // a named export
+export function money(n) {                  // another named export
+  return `€${n.toFixed(2)}`;
+}
+function secret() {}                        // not exported: private to this file
+export default function shout(text) {       // the one default export
+  return text.toUpperCase() + "!";
+}
+```
+
+```js
+// main.js
+import shout, { money, VAT } from "./format.js";      // default + named
+import { money as euro } from "./format.js";           // rename on import
+import * as format from "./format.js";                 // everything, as one object
+console.log(money(9.5), euro(1), format.VAT, shout("hi"));
+```
+
+- **Named exports** are imported by their exact names, in braces. A file can have many.
+- A **default export** is imported without braces, under any name you choose. A file can have at most one.
+- `export { a, b as c }` exports existing bindings; `export { money } from "./format.js"` **re-exports** from another module, which is how "barrel" files such as `index.js` gather a folder's exports.
+
+In a browser, module paths must be full or relative URLs including the `.js` extension (`"./format.js"`, not `"./format"`). Bare names like `"lodash"` need an import map (below) or a bundler (station P3).
+
+Console labs can't load files, so the labs in this station turn strings of code into importable modules with `data:` URLs. Everything else works exactly as with real files:
+
+<Js title="Named and default exports">
+
+```js
+// helper: make a module from a string of code
+const mod = (code) => "data:text/javascript;charset=utf-8," + encodeURIComponent(code);
+
+const formatUrl = mod(`
+  export const VAT = 0.2;
+  export function money(n) { return "€" + n.toFixed(2); }
+  export default function shout(text) { return text.toUpperCase() + "!"; }
+  const secret = "hidden";
+`);
+
+const format = await import(formatUrl);   // the namespace object
+console.log(Object.keys(format));          // only the exports
+console.log(format.money(12.5), format.VAT, format.default("hello"));
+console.log("secret visible?", "secret" in format);
+
+const { money, default: shout } = format;  // dynamic import gives default as .default
+console.log(shout(money(3)));
+```
+
+</Js>
+
+## Live bindings
+
+An import isn't a copy of a value: it's a **live, read-only view** of the exporting module's variable. If the module changes it, every importer sees the new value. Importers can't assign to it, though.
+
+<Js title="Imports are live">
+
+```js
+const mod = (code) => "data:text/javascript;charset=utf-8," + encodeURIComponent(code);
+const counter = await import(mod(`
+  export let count = 0;
+  export function increment() { count++; }
+`));
+
+console.log("count:", counter.count);
+counter.increment();
+counter.increment();
+console.log("count after two increments:", counter.count); // the importer sees 2
+
+try {
+  counter.count = 100; // imports are read-only
+} catch (e) {
+  console.log(e.name + ":", e.message);
+}
+```
+
+</Js>
+
+## A module runs once
+
+Import the same module from ten files and its top-level code still runs once; everyone gets the **same** instance. That makes a module a natural home for shared state such as a settings object, a cache or a database connection.
+
+<Js title="One module, one instance">
+
+```js
+const mod = (code) => "data:text/javascript;charset=utf-8," + encodeURIComponent(code);
+const storeUrl = mod(`
+  console.log("store module running");
+  export const items = [];
+`);
+
+const a = await import(storeUrl);
+const b = await import(storeUrl);   // already loaded: no second "running" message
+a.items.push("apple");
+console.log("b sees:", b.items, "| same object?", a.items === b.items);
+```
+
+</Js>
+
+The flip side: a module with **side effects** at the top level (starting timers, changing the page) does them as soon as anything imports it. Keep top-level code to declarations where you can, and put actions in functions the importer calls.
+
+<Callout kind="note" title="Circular imports">
+If `a.js` imports `b.js` and `b.js` imports `a.js`, both still load, but one of them runs while the other is only half-initialised, and reading its exports too early throws a `ReferenceError`. A cycle usually means a shared piece should move to a third module.
+</Callout>
+
+## Dynamic import()
+
+`import` statements must be at the top level with fixed paths: tools read them without running the code. When you want to load a module **later**, **conditionally** or from a **computed** path, use the `import()` function, which returns a promise of the module's namespace object.
+
+Its main use is making apps faster: don't load the chart library, the editor or the admin screen until someone needs it. Bundlers split each `import()` into a separate file (station P3).
+
+<Js title="Load code only when it's needed">
+
+```js
+const mod = (code) => "data:text/javascript;charset=utf-8," + encodeURIComponent(code);
+const heavyUrl = mod(`
+  console.log("…chart library loaded");
+  export function drawChart(data) { return data.map((n) => "█".repeat(n)).join("\\n"); }
+`);
+
+let chartModule = null;
+async function showChart(data) {
+  chartModule ??= await import(heavyUrl);   // first call loads it; later calls reuse it
+  console.log(chartModule.drawChart(data));
+}
+
+console.log("app started; chart not loaded yet");
+await showChart([3, 5, 2]);
+await showChart([1, 4]);
+```
+
+</Js>
+
+## CommonJS: require and module.exports
+
+Before ES modules, Node.js used **CommonJS**, and you'll meet it in older packages and tutorials:
+
+```js
+// format.cjs
+const VAT = 0.2;
+function money(n) { return `€${n.toFixed(2)}`; }
+module.exports = { VAT, money };
+
+// main.cjs
+const { money } = require("./format.cjs");
+```
+
+Differences that matter: `require` is an ordinary function that runs **synchronously** and returns a plain object (a copy of the values at that moment, not live bindings), and it can be called anywhere, even inside an `if`. Node supports both systems: files ending in `.mjs`, or `.js` files in a package with `"type": "module"` in `package.json`, are ES modules; `.cjs` files are CommonJS. New code should use ES modules. Under the hood, `require` is surprisingly simple; you'll build one in the challenges.
+
+<Js title="How require works, in miniature">
+
+```js
+// pretend files, each a function receiving module, exports and require
+const files = {
+  "./math.js": (module, exports) => {
+    console.log("math.js runs");
+    exports.square = (x) => x * x;
+  },
+  "./main.js": (module, exports, require) => {
+    const { square } = require("./math.js");
+    const again = require("./math.js");     // cached: doesn't run twice
+    module.exports = square(7) + (again === require("./math.js") ? 0 : 1000);
+  },
+};
+
+const cache = {};
+function require(name) {
+  if (cache[name]) return cache[name].exports;
+  const module = { exports: {} };
+  cache[name] = module;                       // cache before running, for cycles
+  files[name](module, module.exports, require);
+  return module.exports;
+}
+console.log("main exports:", require("./main.js"));
+```
+
+</Js>
+
+## Import maps and import.meta
+
+In browsers without a bundler, an **import map** lets you use bare names:
+
+```html
+<script type="importmap">
+  { "imports": { "confetti": "https://cdn.jsdelivr.net/npm/canvas-confetti@1/+esm" } }
+</script>
+<script type="module">
+  import confetti from "confetti";
+  confetti();
+</script>
+```
+
+Every module also gets **`import.meta`**, an object about itself. `import.meta.url` is the module's own address, handy for loading files that sit next to it: `new URL("./data.json", import.meta.url)`. In Node, `import.meta.dirname` and `import.meta.filename` give its folder and path.
+
+## Challenges
+
+<JsCh ask="Write `importsOf(source)` that returns the module paths a piece of code imports with static `import` statements, in order. Handle `import x from`, `import ``{ a }`` from`, `import * as m from`, side-effect imports like `import './a.js'`, and both kinds of quotes.">
+
+```js
+function importsOf(source) {
+  return [...source.matchAll(/from "(.+)"/g)].map((m) => m[1]);
+}
+```
+
+```js
+function importsOf(source) {
+  const re = /^\s*import\s+(?:[\w*\s{},$]+\s+from\s+)?["']([^"']+)["']/gm;
+  return [...source.matchAll(re)].map((m) => m[1]);
+}
+```
+
+```js
+const src = `import shout, { money } from "./format.js";
+import * as utils from './utils.js';
+import "./polyfills.js";
+const x = "import y from 'nope'";
+import { a as b } from "../lib/a.js";
+export const z = 1;`;
+return importsOf(src);
+```
+
+</JsCh>
+
+<JsCh ask="Modules run their dependencies first, each one only once. Given `graph` (each module mapped to the list of modules it imports, in order) and an `entry`, write `runOrder(graph, entry)` returning the order modules finish running: dependencies before the modules that import them, every module once.">
+
+```js
+function runOrder(graph, entry) {
+  return [entry, ...graph[entry]];
+}
+```
+
+```js
+function runOrder(graph, entry) {
+  const done = new Set();
+  const order = [];
+  (function visit(name) {
+    if (done.has(name)) return;
+    done.add(name);
+    for (const dep of graph[name]) visit(dep);
+    order.push(name);
+  })(entry);
+  return order;
+}
+```
+
+```js
+return [
+  runOrder({ main: ["ui", "cart"], ui: ["format"], cart: ["format", "api"], format: [], api: [] }, "main"),
+  runOrder({ a: ["b"], b: ["a"] }, "a"),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `makeRequire(files)` returning a `require(name)` function in the CommonJS style. Each file is a function called with `(module, exports, require)`. `require` runs a file the first time it's asked for, caches its `module`, and returns `module.exports`; asking again returns the cached exports without running it again.">
+
+```js
+function makeRequire(files) {
+  return function require(name) {
+    const module = { exports: {} };
+    files[name](module, module.exports, require);
+    return module.exports;
+  };
+}
+```
+
+```js
+function makeRequire(files) {
+  const cache = new Map();
+  return function require(name) {
+    if (cache.has(name)) return cache.get(name).exports;
+    const module = { exports: {} };
+    cache.set(name, module);
+    files[name](module, module.exports, require);
+    return module.exports;
+  };
+}
+```
+
+```js
+let runs = 0;
+const require = makeRequire({
+  counter: (module) => { runs++; let n = 0; module.exports = { next: () => ++n }; },
+  main: (module, exports, require) => { require("counter").next(); exports.value = require("counter").next(); },
+});
+const main = require("main");
+return [main.value, runs, require("counter") === require("counter")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What happens to a top-level `const` in a module that isn't exported?", ["It becomes a global", "It's private to that module", "It's exported automatically", "It's an error"], 1, "Modules have their own scope; only exports are shared."],
+  ["How many default exports can a module have?", ["None", "At most one", "Exactly two", "Any number"], 1, "But it can have any number of named exports."],
+  ["Module A exports `let count` and later changes it. What does an importer see?", ["The value at import time", "The new value: imports are live bindings", "undefined", "An error"], 1, "Imports are read-only views of the exporter's variables."],
+  ["Ten modules import `store.js`. How many times does its top-level code run?", ["Ten", "Once", "Never", "Once per page click"], 1, "All importers share one instance."],
+  ["When would you use `import()` instead of an import statement?", ["Always", "To load code later or only when needed", "To import CSS", "To use CommonJS"], 1, "It returns a promise and lets bundlers split the code."],
+]} />
+
+## Exercises
+
+### 1. Split a script into modules
+Take a single-file app you wrote on the Orange line (the to-do list from station O4 works well). Split it into modules: `store.js` for the data, `render.js` for building elements, `main.js` to wire them together. Load it with `<script type="module" src="main.js">` from a small local server (for example `npx serve`).
+
+### 2. Lazy feature
+Add an "Export as CSV" button to that app whose code lives in its own module and is only loaded with `import()` the first time the button is clicked. Check in the Network panel that the file isn't downloaded until then.
+
+### 3. Spot the format
+Look inside `node_modules` of any project (or on a package's page on npmjs.com) and find one package that ships ES modules and one that ships CommonJS. What in each `package.json` (`type`, `main`, `module`, `exports`) tells Node which is which?

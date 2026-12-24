@@ -1,0 +1,292 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Debugging"
+track: e
+module: e6
+meta: "about 50 minutes · a method for finding bugs · reading error messages and stack traces · the console beyond log · breakpoints and stepping · watching values and the call stack · debugging async code and the network · source maps · bisecting · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Every programmer spends a lot of time working out why code doesn't do what they expected. Good debuggers aren't lucky; they have a method and they know their tools. In this station you'll learn to read error messages properly, get much more out of the console, pause running code with breakpoints, and track down a bug by halving the search space."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e6-debug" wide caption="Paused at a breakpoint, the debugger shows the exact line about to run, every variable in scope with its current value, and the call stack: the chain of function calls that led here." />
+
+## A method for finding bugs
+
+Bugs feel mysterious only until you find them. A steady method beats staring at code:
+
+1. **Reproduce it.** Find the exact steps that make it happen every time. A bug you can trigger on demand is half solved.
+2. **Read the evidence.** The error message, the stack trace, what you expected and what actually happened.
+3. **Form a guess** about the cause, then **test it**: log a value, set a breakpoint, change one thing.
+4. **Narrow it down.** Halve the search space each time: is the data already wrong when it arrives, or does this function break it?
+5. **Fix the cause, not the symptom**, then check the fix and look for the same mistake elsewhere. Add a test that would have caught it (station P5).
+
+Explaining the problem out loud, line by line, to someone (or to a rubber duck on your desk) works surprisingly often, because it forces you to check every assumption.
+
+## Read the error message
+
+Error messages are precise, and the answer is often right there. A stack trace reads from the top: the error type and message, then where it happened, then who called that, and who called that.
+
+<Js title="Reading a stack trace">
+
+```js
+function getCity(user) {
+  return user.address.city;        // the actual failure
+}
+function renderUser(user) {
+  return `${user.name} lives in ${getCity(user)}`;
+}
+function renderAll(users) {
+  return users.map(renderUser);
+}
+
+try {
+  renderAll([{ name: "Ada", address: { city: "London" } }, { name: "Linus" }]);
+} catch (e) {
+  console.log(e.name + ":", e.message);
+  console.log(e.stack.split("\n").slice(1, 5).map((l) => l.trim()).join("\n"));
+}
+```
+
+</Js>
+
+`TypeError: Cannot read properties of undefined (reading 'city')` says: something was `undefined`, and the code tried to read `.city` from it. So `user.address` was undefined. The stack says it happened in `getCity`, called by `renderUser`, called from `map` inside `renderAll`. The bug isn't in `getCity`'s logic, it's in the data: the second user has no address. The fix might be `user.address?.city ?? "an unknown city"`, or validating data where it enters the app.
+
+Common messages worth knowing:
+
+| Message | Usually means |
+| --- | --- |
+| `X is not defined` (ReferenceError) | a typo, or a variable used outside its scope |
+| `Cannot read properties of undefined (reading 'y')` | the thing before `.y` is undefined |
+| `x is not a function` | calling something that isn't a function, often a typo or a missing import |
+| `Assignment to constant variable` | reassigning a `const` |
+| `Unexpected token` (SyntaxError) | a typo in the code itself; look at and just before the position |
+| `Maximum call stack size exceeded` | runaway recursion |
+
+## The console beyond log
+
+`console.log` is the most used debugging tool in the world, and that's fine. But the console has more:
+
+<Js title="The console toolbox">
+
+```js
+const users = [
+  { name: "Ada", role: "admin", logins: 42 },
+  { name: "Linus", role: "dev", logins: 7 },
+  { name: "Grace", role: "dev", logins: 19 },
+];
+
+console.table(users);                         // arrays of objects as a table
+
+const x = 3, y = 4;
+console.log({ x, y });                        // label values with shorthand properties
+
+console.group("checkout");
+console.log("validating cart");
+console.warn("coupon expired");               // yellow, stands out
+console.groupEnd();
+
+for (const u of users) console.count(u.role); // how many times each label happened
+
+console.time("sort");
+Array.from({ length: 100_000 }, Math.random).sort();
+console.timeEnd("sort");                      // how long it took
+
+console.assert(users.length === 3, "expected three users"); // silent when true
+console.assert(users.length === 4, "expected four users");  // logs when false
+```
+
+</Js>
+
+`console.log({ x, y })` is a small habit that saves time: you see names and values together. In the browser, `console.trace()` prints the current call stack, and `console.dir(element)` shows an element as an object rather than as HTML.
+
+<Callout kind="warn" title="Logged objects are live">
+In the browser's console, a logged object is shown as it is **when you expand it**, not when it was logged. If you log an object and change it afterwards, you see the later values. Log `structuredClone(obj)` or `JSON.stringify(obj)` to capture a snapshot.
+</Callout>
+
+## Breakpoints and stepping
+
+Logging means guessing in advance what to print. A **debugger** lets you pause the program anywhere and look at everything. Open the browser's developer tools (`F12`, or `Cmd` + `Option` + `I` on a Mac), go to **Sources** (Chrome, Edge) or **Debugger** (Firefox), open your file and click a line number to set a **breakpoint**. When that line is about to run, everything stops, and you can:
+
+- See and hover over **every variable** in scope, and type expressions in the console using them.
+- Look at the **call stack** and click any frame to see the caller's variables.
+- **Step over** (run this line, stop at the next), **step into** (go inside the function being called), **step out** (finish this function), and **resume**.
+- Add **watch** expressions that update as you step.
+
+Better kinds of breakpoint save even more time:
+
+- **Conditional breakpoints**: right-click a line number and give a condition, such as `user.name === "Linus"`, to stop only on the interesting case.
+- **Logpoints**: print a message without editing the code.
+- **DOM breakpoints**: in the Elements panel, "break on subtree modifications" stops the code that changes an element, when you don't know which code that is.
+- **Event listener breakpoints** and **"Pause on exceptions"**: stop on any click handler, or the moment any error is thrown.
+- The `debugger;` statement in your code acts as a breakpoint whenever developer tools are open.
+
+VS Code has the same debugger for Node.js programs and, with a launch configuration, for browser code too.
+
+## Debugging events and async code
+
+Errors inside event handlers and promises don't stop your program; they're reported in the console and the rest carries on. A page can catch them all, which is how error-tracking services such as Sentry report bugs from users' browsers:
+
+<Dom title="Catching errors from anywhere" height="140">
+
+```html
+<button id="ok">Works</button> <button id="bad">Throws</button> <button id="later">Rejects later</button>
+```
+
+```js
+window.addEventListener("error", (e) => console.warn("caught error:", e.message));
+window.addEventListener("unhandledrejection", (e) => {
+  console.warn("caught rejection:", e.reason.message);
+  e.preventDefault(); // we've handled it
+});
+
+document.getElementById("ok").onclick = () => console.log("all fine");
+document.getElementById("bad").onclick = () => { const cart = null; cart.items.push(1); };
+document.getElementById("later").onclick = () => {
+  setTimeout(() => Promise.reject(new Error("payment server timed out")), 300);
+};
+```
+
+</Dom>
+
+For network problems, the **Network** panel shows every request: its address, method, status code, headers, timing and the response body. "My data isn't showing" is very often a 404, a CORS error or a response in a different shape than the code expects, and the Network panel shows which in seconds.
+
+## Source maps
+
+Production code is bundled and minified (station P3), so an error at `index-4f2a.js:1:48213` in function `n` is useless. **Source maps** are files that map each position in the built code back to your original source. Developer tools load them automatically, so you see your own files, names and line numbers even when debugging the built site. Turn them on in your build tool (Vite: `build.sourcemap`), and decide whether to publish them or only upload them to your error-tracking service.
+
+## Bisecting: halve the search
+
+When you know the code worked at some point and doesn't now, you don't need to understand the bug to find where it came from. Test a version halfway between "good" and "bad". If it's bad, the bug arrived in the first half; otherwise in the second. Repeat. With 1,000 changes, about 10 tests find the culprit. `git bisect` automates this over your commit history, and the same trick works on data ("which of these 500 records breaks the import?") and on code ("comment out half the function").
+
+<Js title="Bisection finds the first bad version">
+
+```js
+// 200 versions; something broke at version 137, but we don't know that
+const isBad = (v) => v >= 137;
+
+let good = 1, bad = 200, checks = 0;           // we know 1 works and 200 is broken
+while (bad - good > 1) {
+  const mid = Math.floor((good + bad) / 2);
+  checks++;
+  console.log(`testing version ${mid}: ${isBad(mid) ? "bad" : "good"}`);
+  if (isBad(mid)) bad = mid; else good = mid;
+}
+console.log(`first bad version: ${bad}, found in ${checks} checks instead of up to 199`);
+```
+
+</Js>
+
+## Challenges
+
+<JsCh ask="This function should return the unique numbers of an array sorted from smallest to largest, without changing the input array. It has three bugs. Find and fix them: the check calls it on several arrays and also checks the input is untouched.">
+
+```js
+function uniqueSorted(nums) {
+  const result = nums;
+  result.sort();
+  for (let i = 1; i <= result.length; i++) {
+    if (result[i] === result[i - 1]) result.splice(i, 1);
+  }
+  return result;
+}
+```
+
+```js
+function uniqueSorted(nums) {
+  return [...new Set(nums)].sort((a, b) => a - b);
+}
+```
+
+```js
+const input = [10, 2, 33, 2, 2, 5, 10];
+const out = uniqueSorted(input);
+return [out, input, uniqueSorted([3, 1, 2]), uniqueSorted([])];
+```
+
+</JsCh>
+
+<JsCh ask="Write `firstBad(count, isBad)`: versions are numbered 1 to `count`, version 1 is good, version `count` is bad, and once a version is bad all later ones are too. Find the first bad version by bisection and return ``{ version, checks }`` where `checks` is how many times you called `isBad`.">
+
+```js
+function firstBad(count, isBad) {
+  let checks = 0;
+  for (let v = 1; v <= count; v++) {
+    checks++;
+    if (isBad(v)) return { version: v, checks };
+  }
+}
+```
+
+```js
+function firstBad(count, isBad) {
+  let good = 1, bad = count, checks = 0;
+  while (bad - good > 1) {
+    const mid = Math.floor((good + bad) / 2);
+    checks++;
+    if (isBad(mid)) bad = mid; else good = mid;
+  }
+  return { version: bad, checks };
+}
+```
+
+```js
+return [firstBad(1000, (v) => v >= 377), firstBad(64, (v) => v >= 2), firstBad(2, () => true)];
+```
+
+</JsCh>
+
+<JsCh ask="Write `callers(stack)` that takes an error’s stack text in the V8 style (lines like `    at renderUser (app.js:5:10)` or `    at app.js:9:3` for anonymous code) and returns the function names from the top down, using `(anonymous)` when a line has no name. Skip the first line, which is the message.">
+
+```js
+function callers(stack) {
+  return stack.split("\n").map((l) => l.trim());
+}
+```
+
+```js
+function callers(stack) {
+  return stack.split("\n").slice(1).map((line) => {
+    const m = line.trim().match(/^at (?:(.+?) \()?.*\)?$/);
+    return m && m[1] ? m[1] : "(anonymous)";
+  });
+}
+```
+
+```js
+const stack = `TypeError: Cannot read properties of undefined (reading 'city')
+    at getCity (app.js:2:23)
+    at renderUser (app.js:5:40)
+    at Array.map (<anonymous>)
+    at app.js:12:3`;
+return callers(stack);
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["`Cannot read properties of undefined (reading 'city')`: what was undefined?", ["city", "The value before .city", "The function", "The whole program"], 1, "Look at the expression just before .city."],
+  ["In a stack trace, where did the error actually happen?", ["The last line", "The first line after the message", "Somewhere in the middle", "It doesn't say"], 1, "Lines below it are the callers, in order."],
+  ["What does a conditional breakpoint do?", ["Pauses every time", "Pauses only when its condition is true", "Logs without pausing", "Fixes the bug"], 1, "Great for stopping on one bad item in a big loop."],
+  ["Why can a logged object in the browser console show values it didn't have when logged?", ["It's a bug in the browser", "The console shows the object's current state when you expand it", "console.log is async", "Objects can't be logged"], 1, "Log a copy to capture a snapshot."],
+  ["Code worked 500 commits ago and is broken now. About how many tests does bisecting need?", ["500", "250", "About 9", "1"], 2, "Each test halves the range: 500, 250, 125… down to 1."],
+]} />
+
+## Exercises
+
+### 1. Use the real debugger
+Take a function with a loop from an earlier lesson, open it in your own page, and set a breakpoint inside the loop. Step through a few iterations, add a watch expression, then change the breakpoint into a conditional one that only stops on the last iteration.
+
+### 2. Break on change
+On a page where some script changes an element (for example the to-do list from station O4), use a DOM "break on subtree modifications" breakpoint to find the line of code that adds items, without searching the code.
+
+### 3. Bisect with git
+In a small git repository, make ten commits, with one of them introducing a bug (say, a wrong sum in a function). Use `git bisect start`, `git bisect bad`, `git bisect good` and a test command with `git bisect run` to find the guilty commit automatically.

@@ -1,0 +1,319 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Bundlers and Vite"
+track: e
+module: e3
+meta: "about 50 minutes · why build tools exist · what a bundler does · tree shaking · code splitting · minifying · content hashes and caching · Vite's dev server and build · environment variables · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Browsers can run ES modules directly, so why does almost every project have a build step? Because real apps import hundreds of files and packages, use TypeScript or JSX, and need to load fast on a phone. In this station you'll see what a bundler actually does, build a tiny one in a lab, and learn to use Vite, the tool most new projects start with."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e3-bundle" wide caption="A build tool reads your entry file, follows every import, transforms what the browser can't run (TypeScript, JSX, new syntax), drops unused code, and writes a few small files with hashed names. In development it skips most of that so changes show instantly." />
+
+## Why build at all?
+
+You could ship your source files as they are. Here's what goes wrong as a project grows:
+
+- **Too many requests.** An app with 400 modules makes 400 requests, each waiting to discover the next layer of imports.
+- **Bare imports.** `import { format } from "date-fns"` means nothing to a browser. Something has to find the package in `node_modules`.
+- **Languages browsers don't speak.** TypeScript, JSX, Vue and Svelte files, and Sass all need turning into JavaScript and CSS.
+- **Wasted bytes.** Comments, long variable names and whole libraries of which you use one function.
+- **Caching.** You want browsers to keep files for a year, but get the new version the moment you deploy.
+
+A **bundler** solves all of these in a **build** step. The best known are Vite (built on esbuild and Rollup, now moving to Rolldown), webpack (older, very configurable), Parcel, esbuild, Rspack and Turbopack. They share the same ideas.
+
+## What a bundler does
+
+1. **Start at the entry** (usually `index.html` or `src/main.js`).
+2. **Resolve** every import to a real file: relative paths, `node_modules` packages, aliases.
+3. **Transform** each file: strip TypeScript types, turn JSX into function calls, lower new syntax for old browsers if asked.
+4. **Build the module graph** (station P1) and **join** modules into a few output files called **chunks**, wrapping each module so it keeps its own scope.
+5. **Optimise**: remove unused code, minify, split, add content hashes.
+
+Step 4 is less magic than it sounds. Here's a toy bundler: it wraps each module in a function and adds a tiny `require` to connect them, which is roughly what webpack's output looked like for years:
+
+<Js title="A bundler in thirty lines">
+
+```js
+// our "source files", already converted to CommonJS style for simplicity
+const files = {
+  "/src/main.js": `const { money } = require("/src/format.js");
+const { cart } = require("/src/cart.js");
+console.log("Total:", money(cart.reduce((s, i) => s + i.price, 0)));`,
+  "/src/format.js": `exports.money = (n) => "€" + n.toFixed(2);`,
+  "/src/cart.js": `exports.cart = [{ price: 3.5 }, { price: 12 }];`,
+};
+
+function bundle(entry) {
+  const seen = new Set(), modules = [];
+  (function walk(path) {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const code = files[path];
+    modules.push(`${JSON.stringify(path)}: function (require, exports) {\n${code}\n}`);
+    for (const [, dep] of code.matchAll(/require\("([^"]+)"\)/g)) walk(dep);
+  })(entry);
+
+  return `(function (modules) {
+  const cache = {};
+  function require(p) {
+    if (cache[p]) return cache[p];
+    const exports = (cache[p] = {});
+    modules[p](require, exports);
+    return exports;
+  }
+  require(${JSON.stringify(entry)});
+})({\n${modules.join(",\n")}\n});`;
+}
+
+const output = bundle("/src/main.js");
+console.log(output.split("\n").length, "lines of output, one file. Running it:");
+new Function(output)();   // run the bundle, as a browser would
+```
+
+</Js>
+
+Modern bundlers produce smarter output for ES modules (often **scope hoisting**: putting all modules into one scope and renaming clashes, with no wrapper functions), but the job is the same.
+
+## Tree shaking
+
+If you import one function from a library with five hundred, you don't want the other 499 in your bundle. Because ES module imports and exports are **static** (fixed names you can read without running the code), a bundler can see which exports are used and drop the rest. This is called **tree shaking** or dead-code elimination.
+
+It works best when packages ship ES modules and mark themselves `"sideEffects": false` in `package.json`, promising that importing a file does nothing except define exports. A module that changes global state when imported can't be safely dropped.
+
+<Js title="Finding unused exports">
+
+```js
+// what each module exports, and what each one imports from others
+const graph = {
+  "main.js":   { exports: [], imports: { "utils.js": ["slugify"], "ui.js": ["render"] } },
+  "ui.js":     { exports: ["render", "renderOld"], imports: { "utils.js": ["escape"] } },
+  "utils.js":  { exports: ["slugify", "escape", "debounce", "deepClone"], imports: {} },
+};
+
+const used = new Set();
+for (const mod of Object.values(graph)) {
+  for (const [from, names] of Object.entries(mod.imports)) names.forEach((n) => used.add(`${from}#${n}`));
+}
+for (const [file, mod] of Object.entries(graph)) {
+  const dead = mod.exports.filter((n) => !used.has(`${file}#${n}`));
+  if (dead.length) console.log(`${file}: can drop ${dead.join(", ")}`);
+}
+```
+
+</Js>
+
+## Code splitting
+
+One giant bundle means the first page downloads code for every page. **Code splitting** breaks the output into chunks loaded when needed. Each dynamic `import()` (station P1) becomes its own chunk, and code shared by several chunks is pulled into a common one. Routers in frameworks split by page automatically.
+
+```js
+// the editor is only downloaded when someone opens it
+button.addEventListener("click", async () => {
+  const { openEditor } = await import("./editor.js"); // becomes assets/editor-3fa1c2.js
+  openEditor();
+});
+```
+
+## Minifying and content hashes
+
+**Minifying** removes whitespace and comments, shortens local variable names and simplifies expressions, typically shrinking code by half or more before the server compresses it further with gzip or Brotli. **Source maps** (`.map` files) let the browser's developer tools show your original code anyway (station P6).
+
+For caching, bundlers put a **content hash** in each file name: `index-4f2a9c.js`. The hash is computed from the file's contents, so it changes only when the contents change. You can then tell browsers to cache these files forever: a new deploy produces new names, and `index.html` (which is never cached long) points to them.
+
+<Js title="Content hashes">
+
+```js
+async function hashName(name, content) {
+  const bytes = new TextEncoder().encode(content);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const [base, ext] = name.split(".");
+  return `${base}-${hex.slice(0, 8)}.${ext}`;
+}
+
+const v1 = 'console.log("hello");';
+const v2 = 'console.log("hello!");';
+console.log(await hashName("index.js", v1));
+console.log(await hashName("index.js", v1), "(same content, same name: stays cached)");
+console.log(await hashName("index.js", v2), "(changed: new name, so browsers fetch it)");
+```
+
+</Js>
+
+## Vite
+
+**Vite** (French for "fast") is the most popular starting point for front-end projects today, and frameworks such as Vue, Svelte, SolidJS and many React setups use it. It works differently in development and in production:
+
+- **`npm run dev`** starts a **dev server** that serves your files as native ES modules, transforming each one only when the browser asks for it. Startup takes milliseconds whatever the project size. **Hot module replacement (HMR)** swaps an edited module into the running page without a reload, keeping your app's state.
+- **`npm run build`** makes an optimised production build in `dist/`: bundled, tree-shaken, split, minified and hashed.
+- **`npm run preview`** serves that `dist/` folder locally so you can check the real build.
+
+```bash
+npm create vite@latest my-app   # pick a framework: vanilla, React, Vue, Svelte…, with or without TypeScript
+cd my-app && npm install
+npm run dev                     # http://localhost:5173
+```
+
+A Vite project's `index.html` sits at the root and points straight at your source:
+
+```html
+<!-- index.html -->
+<div id="app"></div>
+<script type="module" src="/src/main.js"></script>
+```
+
+```js
+// src/main.js
+import "./style.css";                       // CSS can be imported; Vite injects it
+import logoUrl from "./logo.svg";           // assets import as their final URL
+import { format } from "date-fns";          // bare imports resolved from node_modules
+document.querySelector("#app").innerHTML = `<img src="${logoUrl}" alt=""> ${format(new Date(), "PP")}`;
+```
+
+Configuration lives in an optional `vite.config.js`:
+
+```js
+import { defineConfig } from "vite";
+export default defineConfig({
+  base: "/my-app/",               // when the site is served from a sub-folder, e.g. GitHub Pages
+  server: { port: 3000 },
+  build: { target: "es2022", sourcemap: true },
+});
+```
+
+### Environment variables
+
+Vite reads `.env` files and exposes variables starting with `VITE_` as `import.meta.env.VITE_SOMETHING`, replaced with their values at build time. `import.meta.env.DEV` and `import.meta.env.PROD` tell you which mode you're in.
+
+<Callout kind="warn" title="Front-end variables are public">
+Anything built into front-end code is readable by anyone who opens your site. `VITE_API_URL` is fine; a secret API key is not. Secrets stay on a server (station N7), which is why Vite only exposes variables you've deliberately prefixed.
+</Callout>
+
+<Callout kind="note" title="Do you need a bundler?">
+For a small site, plain ES modules and an import map work fine with no build step. Many tools (Astro, which builds this course, and Next.js) include a bundler, so you use one without configuring it. Reach for a build tool when you need npm packages, TypeScript or JSX, or when load time starts to matter.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `contentHash(text)` that returns an 8-character lower-case hex FNV-1a hash of a string: start with `2166136261`, and for each character code XOR it into the hash and multiply by `16777619`, keeping 32 bits with `Math.imul` and `>>> 0`. Then write `hashedName(file, text)` that turns `app.js` into `app-` + hash + `.js`.">
+
+```js
+function contentHash(text) {
+  return text.length.toString(16).padStart(8, "0");
+}
+function hashedName(file, text) {
+  return file;
+}
+```
+
+```js
+function contentHash(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+function hashedName(file, text) {
+  const dot = file.lastIndexOf(".");
+  return `${file.slice(0, dot)}-${contentHash(text)}${file.slice(dot)}`;
+}
+```
+
+```js
+return [contentHash(""), contentHash("a"), contentHash("hello") === contentHash("hello"), hashedName("app.js", "let x = 1;"), hashedName("styles.min.css", "a{}")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `unusedExports(graph)`. `graph` maps each file to ``{ exports, imports }`` where `exports` is a list of names and `imports` maps another file to the names taken from it. Return an object mapping each file to its list of exports that nobody imports, leaving out files with none.">
+
+```js
+function unusedExports(graph) {
+  const out = {};
+  for (const [file, mod] of Object.entries(graph)) out[file] = mod.exports;
+  return out;
+}
+```
+
+```js
+function unusedExports(graph) {
+  const used = new Set();
+  for (const mod of Object.values(graph))
+    for (const [from, names] of Object.entries(mod.imports))
+      for (const n of names) used.add(from + "#" + n);
+  const out = {};
+  for (const [file, mod] of Object.entries(graph)) {
+    const dead = mod.exports.filter((n) => !used.has(file + "#" + n));
+    if (dead.length) out[file] = dead;
+  }
+  return out;
+}
+```
+
+```js
+return unusedExports({
+  "main.js": { exports: [], imports: { "math.js": ["add"], "ui.js": ["show"] } },
+  "ui.js": { exports: ["show", "hide"], imports: { "math.js": ["round"] } },
+  "math.js": { exports: ["add", "round", "pow"], imports: {} },
+  "old.js": { exports: ["legacy"], imports: { "math.js": ["pow"] } },
+});
+```
+
+</JsCh>
+
+<JsCh ask="After hashing, imports must point at the new names. Write `rewriteImports(code, names)` that replaces the path in every `from` or `import(` string whose path is a key of `names` with its new name, and leaves other imports alone. Paths may use single or double quotes.">
+
+```js
+function rewriteImports(code, names) {
+  for (const [from, to] of Object.entries(names)) code = code.replace(from, to);
+  return code;
+}
+```
+
+```js
+function rewriteImports(code, names) {
+  return code.replace(/(from\s*|import\s*\(\s*)(["'])([^"']+)\2/g, (m, before, q, path) =>
+    path in names ? before + q + names[path] + q : m);
+}
+```
+
+```js
+const code = `import { a } from "./util.js";
+import b from './ui.js';
+const lazy = () => import("./editor.js");
+import c from "./util.js";
+const note = "./util.js is great";`;
+return rewriteImports(code, { "./util.js": "./util-1a2b.js", "./editor.js": "./editor-9f8e.js" });
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does tree shaking remove?", ["Comments", "Exports nobody imports", "Old browsers", "Unused CSS files only"], 1, "It relies on static import and export statements."],
+  ["Why do bundlers put a hash like `index-4f2a.js` in file names?", ["For security", "So files can be cached forever but change name when their content changes", "To hide the code", "Browsers require it"], 1, "A new deploy produces new names, so users get the new files immediately."],
+  ["What does `npm run dev` do in a Vite project?", ["Builds dist/ for production", "Starts a fast dev server serving native modules with hot replacement", "Publishes the site", "Runs the tests"], 1, "The full optimised build is npm run build."],
+  ["What does code splitting give you?", ["Smaller first downloads, with other code loaded when needed", "Faster typing", "Fewer modules in the source", "Automatic tests"], 0, "Each dynamic import() typically becomes its own chunk."],
+  ["Can you put a secret API key in a VITE_ environment variable?", ["Yes, it's hidden", "No: it's built into front-end code that anyone can read", "Only in production", "Only if minified"], 1, "Secrets belong on a server."],
+]} />
+
+## Exercises
+
+### 1. Your first Vite project
+Create a vanilla Vite project, add a dependency such as `canvas-confetti`, and fire confetti from a button. Run `npm run build`, open `dist/`, and look at the file names and sizes. Change one line, build again, and see which names changed.
+
+### 2. Split the bundle
+Add a heavy feature to that project (for example a chart with `chart.js`) that loads with `import()` only when a button is pressed. Build and compare the size of the main chunk before and after. Check in the Network panel that the chart chunk downloads on click.
+
+### 3. Grow the toy bundler
+Extend the lab's bundler to handle a module imported by two others (it already caches, but check), to print a warning for imports of files that don't exist, and to report the module graph as an indented tree.

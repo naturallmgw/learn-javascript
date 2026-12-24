@@ -1,0 +1,374 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Testing"
+track: e
+module: e5
+meta: "about 55 minutes · why automated tests · unit, integration and end-to-end tests · Vitest and Jest · describe, it and expect · testing async code · mocks, spies and fakes · testing the DOM · test-driven development · coverage · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Every time you change code, something you didn't touch might break. Automated tests are small programs that check your program, in seconds, every time. In this station you'll write tests with the same describe, it and expect you'll use in Vitest or Jest, build a tiny test runner to see how they work, and learn to test async code, fake the parts you can't control, and test the DOM."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e5-pyramid" wide caption="Most tests should be small, fast unit tests of single functions. Fewer integration tests check that pieces work together, and a handful of end-to-end tests drive the whole app in a real browser." />
+
+## Why automated tests
+
+You already test by hand: run the page, click around, check the result. That works for one change, but by the fiftieth you're not re-checking everything, and old features break quietly. **Automated tests** run all your checks in seconds, every time, and they give you the confidence to change code: if the tests pass, you haven't broken anything they cover. Tests also document behaviour ("this is what `formatPrice` should do with negative numbers") in a form that can't go out of date.
+
+## Kinds of test
+
+- **Unit tests** check one function or module on its own: give it inputs, check its outputs. They're fast and pinpoint failures exactly.
+- **Integration tests** check that several pieces work together: a form component with its validation and the code that saves it, with the network faked.
+- **End-to-end (E2E) tests** drive the real app in a real browser like a user would: open the page, type, click, check what appears. Playwright and Cypress do this. They catch the most realistic problems but are slower and more fragile.
+
+## describe, it and expect
+
+The common test runners for JavaScript are **Vitest** (fast, and works with Vite projects) and **Jest** (the long-time standard), plus Node's own `node:test`. They share the same shape:
+
+```js
+// price.test.js
+import { describe, it, expect } from "vitest";
+import { formatPrice } from "./price.js";
+
+describe("formatPrice", () => {
+  it("formats euros with two decimals", () => {
+    expect(formatPrice(3.5)).toBe("€3.50");
+  });
+  it("rounds half-cents up", () => {
+    expect(formatPrice(0.125)).toBe("€0.13");
+  });
+  it("rejects negative numbers", () => {
+    expect(() => formatPrice(-1)).toThrow("negative");
+  });
+});
+```
+
+```bash
+npm install -D vitest
+npx vitest          # watch mode: re-runs tests as you save
+npx vitest run      # run once (for CI)
+```
+
+`describe` groups related tests, `it` (or `test`) is one test case, and `expect(value)` gives you **matchers**: `toBe` (same value, using `Object.is`), `toEqual` (same contents, deeply), `toThrow`, `toContain`, `toMatch`, `toBeGreaterThan`, `toHaveLength`, `toBeNull` and many more. Add `.not` to flip any of them.
+
+A good test follows **arrange, act, assert**: set up what's needed, do one thing, check the result. Give each test a name that says what should happen, so a failure tells you what broke.
+
+None of this is magic. Here's a small test runner with the same API, running real tests. Try breaking `formatPrice` and run it again:
+
+<Js title="A test runner in miniature">
+
+```js
+// --- the code under test ---
+function formatPrice(n) {
+  if (n < 0) throw new Error("negative price");
+  return "€" + (Math.round(n * 100) / 100).toFixed(2);
+}
+
+// --- a tiny test framework ---
+const tests = [];
+let group = "";
+const describe = (name, fn) => { group = name; fn(); group = ""; };
+const it = (name, fn) => tests.push({ name: `${group} › ${name}`, fn });
+function expect(actual) {
+  return {
+    toBe(expected) { if (!Object.is(actual, expected)) throw new Error(`expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`); },
+    toThrow(text) {
+      try { actual(); } catch (e) { if (!e.message.includes(text)) throw new Error(`threw "${e.message}"`); return; }
+      throw new Error("expected it to throw");
+    },
+  };
+}
+async function run() {
+  let passed = 0;
+  for (const t of tests) {
+    try { await t.fn(); passed++; console.log("✓", t.name); }
+    catch (e) { console.error("✗", t.name, "→", e.message); }
+  }
+  console.log(`\n${passed} of ${tests.length} passed`);
+}
+
+// --- the tests ---
+describe("formatPrice", () => {
+  it("formats two decimals", () => expect(formatPrice(3.5)).toBe("€3.50"));
+  it("rounds to cents", () => expect(formatPrice(2.499)).toBe("€2.50"));
+  it("handles zero", () => expect(formatPrice(0)).toBe("€0.00"));
+  it("rejects negatives", () => expect(() => formatPrice(-1)).toThrow("negative"));
+});
+await run();
+```
+
+</Js>
+
+## toBe versus toEqual
+
+`toBe` checks identity, which is right for primitives but fails for two different objects with the same contents. `toEqual` compares contents recursively. The difference is the same as `===` versus a deep comparison (station B6):
+
+<Js title="Identity versus equality">
+
+```js
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => deepEqual(a[k], b[k]));
+}
+
+const made = { name: "Ada", tags: ["math"] };
+const expected = { name: "Ada", tags: ["math"] };
+console.log("toBe:   ", Object.is(made, expected));   // false: different objects
+console.log("toEqual:", deepEqual(made, expected));   // true: same contents
+console.log("toEqual, different order of keys:", deepEqual({ a: 1, b: 2 }, { b: 2, a: 1 }));
+console.log("toEqual, nested difference:", deepEqual({ a: [1, 2] }, { a: [1, 3] }));
+```
+
+</Js>
+
+## Testing async code
+
+Make the test function `async` and `await` the result; the runner waits for the returned promise. For rejections, use `await expect(promise).rejects.toThrow(...)`. A classic mistake is forgetting the `await` or `return`: the test finishes before the check runs and passes no matter what.
+
+```js
+it("loads a user", async () => {
+  const user = await loadUser(1);
+  expect(user.name).toBe("Ada");
+});
+it("fails for a missing user", async () => {
+  await expect(loadUser(999)).rejects.toThrow("not found");
+});
+```
+
+## Mocks, spies and fakes
+
+Unit tests should be fast and give the same answer every time. Code that talks to the network, reads the clock or picks random numbers doesn't. The fix is to **replace** those parts during the test:
+
+- A **fake** is a simple working stand-in: an in-memory database, a `fetch` that returns fixed data.
+- A **spy** (or mock function) records how it was called, so you can check that your code called it correctly: `vi.fn()` in Vitest, `jest.fn()` in Jest.
+- **Fake timers** (`vi.useFakeTimers()`) let a test move time forward instantly, so a 5-minute timeout takes no time at all.
+
+The easiest code to test takes its dependencies as **parameters** instead of reaching for globals. That's called **dependency injection**, and it's the single best habit for testable code:
+
+<Js title="Injecting a fake and spying on calls">
+
+```js
+// the code under test takes fetch and the clock as parameters
+async function checkout(cart, { fetch, now, log }) {
+  const res = await fetch("/api/orders", { method: "POST", body: JSON.stringify({ cart, at: now() }) });
+  if (!res.ok) { log("order failed", res.status); return null; }
+  return (await res.json()).id;
+}
+
+// a spy: a function that remembers its calls
+function spy(impl = () => {}) {
+  const fn = (...args) => { fn.calls.push(args); return impl(...args); };
+  fn.calls = [];
+  return fn;
+}
+
+const fakeFetch = spy(async () => new Response(JSON.stringify({ id: 42 }), { status: 201 }));
+const log = spy();
+const id = await checkout(["tea"], { fetch: fakeFetch, now: () => 1700000000000, log });
+
+console.log("order id:", id);
+console.log("fetch called", fakeFetch.calls.length, "time(s) with", fakeFetch.calls[0][0]);
+console.log("body sent:", fakeFetch.calls[0][1].body);
+
+const failing = spy(async () => new Response("", { status: 500 }));
+console.log("on failure:", await checkout([], { fetch: failing, now: Date.now, log }), "| logged:", log.calls);
+```
+
+</Js>
+
+Don't overdo mocks: a test that mocks everything only proves your mocks work. Mock at the edges of your system (network, time, randomness, file system) and let the real code run in between.
+
+## Testing the DOM
+
+Code that changes a page can be tested by building the HTML, running the code, and checking the result, which is exactly how this course checks your page challenges. In Vitest or Jest you'd run tests in a simulated DOM (`jsdom` or `happy-dom`) and use **Testing Library**, which finds elements the way a user would, by their role and text:
+
+```js
+import { screen, fireEvent } from "@testing-library/dom";
+it("adds an item", () => {
+  document.body.innerHTML = `<form><input aria-label="Task"><button>Add</button></form><ul></ul>`;
+  setupTodo(document.body);
+  fireEvent.input(screen.getByLabelText("Task"), { target: { value: "Water plants" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.getByRole("listitem").textContent).toBe("Water plants");
+});
+```
+
+<Dom title="A DOM test in a real page" height="150">
+
+```html
+<div id="app"><input id="task"><button id="add">Add</button><ul id="list"></ul></div>
+```
+
+```js
+// the code under test
+function setupTodo(root) {
+  root.querySelector("#add").addEventListener("click", () => {
+    const input = root.querySelector("#task");
+    if (!input.value.trim()) return;
+    const li = document.createElement("li");
+    li.textContent = input.value.trim();
+    root.querySelector("#list").append(li);
+    input.value = "";
+  });
+}
+
+// the tests
+function check(name, ok) { console.log(ok ? "✓" : "✗", name); }
+const app = document.getElementById("app");
+setupTodo(app);
+const input = app.querySelector("#task"), add = app.querySelector("#add");
+
+input.value = "  Water plants "; add.click();
+check("adds a trimmed item", app.querySelector("#list li")?.textContent === "Water plants");
+check("clears the input", input.value === "");
+add.click();
+check("ignores an empty input", app.querySelectorAll("#list li").length === 1);
+```
+
+</Dom>
+
+Test what the user sees and does (text, roles, clicks), not internal details such as class names or private variables. Then you can refactor freely without rewriting your tests.
+
+## Test-driven development and coverage
+
+**Test-driven development (TDD)** flips the order: write a failing test for the next small piece of behaviour, write just enough code to pass it, then tidy up ("red, green, refactor"). It forces you to think about how code will be used before writing it, and it's especially good for fixing bugs: first write a test that reproduces the bug, then fix it, and the bug can never silently return.
+
+**Coverage** tools (`vitest run --coverage`) show which lines your tests ran. Low coverage reveals untested areas; but 100% coverage doesn't mean the code is correct, only that every line ran. Aim for meaningful tests of the behaviour that matters.
+
+<Callout kind="tip" title="Run tests in CI">
+Add `"test": "vitest run"` to your scripts and run it in GitHub Actions on every push and pull request (station N10 shows a workflow). A red cross on a pull request before merging is much cheaper than a bug report from a user.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `deepEqual(a, b)` like `toEqual`: true for identical primitives (with `Object.is`), and for arrays or plain objects with the same keys whose values are deeply equal; false otherwise, including when one is an array and the other isn’t.">
+
+```js
+function deepEqual(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+```
+
+```js
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]));
+}
+```
+
+```js
+return [
+  deepEqual({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 }),
+  deepEqual([1, 2], { 0: 1, 1: 2 }),
+  deepEqual(NaN, NaN),
+  deepEqual({ a: undefined }, { b: undefined }),
+  deepEqual({ a: [1, 2] }, { a: [1, 2, 3] }),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `spy(impl)` returning a function that calls `impl` (if given) with its arguments and returns its result, and also has a `calls` array holding each call’s arguments, plus `calledWith(...args)` that returns true if any call had exactly those arguments.">
+
+```js
+function spy(impl) {
+  const fn = (...args) => impl?.(...args);
+  fn.calls = [];
+  fn.calledWith = () => false;
+  return fn;
+}
+```
+
+```js
+function spy(impl) {
+  const fn = (...args) => {
+    fn.calls.push(args);
+    return impl ? impl(...args) : undefined;
+  };
+  fn.calls = [];
+  fn.calledWith = (...want) => fn.calls.some((c) => c.length === want.length && c.every((v, i) => Object.is(v, want[i])));
+  return fn;
+}
+```
+
+```js
+const add = spy((a, b) => a + b);
+const r = add(2, 3);
+add(10, 1);
+const quiet = spy();
+quiet("x");
+return [r, add.calls, add.calledWith(10, 1), add.calledWith(10), quiet.calls.length, quiet("y")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `runTests(tests)` where each test is ``{ name, fn }`` and `fn` may be sync or async. Run them in order, awaiting each. Return ``{ passed, failed }`` where `passed` is a count and `failed` lists ``{ name, error }`` with the error’s message for each test that threw or rejected.">
+
+```js
+function runTests(tests) {
+  let passed = 0;
+  for (const t of tests) { t.fn(); passed++; }
+  return { passed, failed: [] };
+}
+```
+
+```js
+async function runTests(tests) {
+  let passed = 0;
+  const failed = [];
+  for (const t of tests) {
+    try {
+      await t.fn();
+      passed++;
+    } catch (e) {
+      failed.push({ name: t.name, error: e?.message ?? String(e) });
+    }
+  }
+  return { passed, failed };
+}
+```
+
+```js
+return await runTests([
+  { name: "sync ok", fn: () => {} },
+  { name: "sync fail", fn: () => { throw new Error("boom"); } },
+  { name: "async ok", fn: async () => { await new Promise((r) => setTimeout(r, 5)); } },
+  { name: "async fail", fn: () => Promise.reject(new Error("late")) },
+]);
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which kind of test should you have the most of?", ["End-to-end", "Unit", "Manual", "Integration"], 1, "They're fast, reliable and pinpoint failures."],
+  ["`expect({ a: 1 }).toBe({ a: 1 })` fails. Why?", ["The objects differ", "toBe checks identity, and these are two different objects", "toBe only works on strings", "It's a syntax error"], 1, "Use toEqual to compare contents."],
+  ["An async test forgets to await its check. What happens?", ["It always fails", "It may pass even if the check would fail", "The runner waits anyway", "It throws a syntax error"], 1, "The test ends before the check runs."],
+  ["What makes a function easy to test with fakes?", ["Using many globals", "Taking its dependencies, such as fetch or the clock, as parameters", "Being very long", "Using var"], 1, "That's dependency injection."],
+  ["What does 100% test coverage prove?", ["The code has no bugs", "Every line ran during the tests", "The tests are good", "The app is fast"], 1, "It shows what ran, not that the results were checked well."],
+]} />
+
+## Exercises
+
+### 1. Test a real module
+Install Vitest in a project, pick a module of pure functions (or write one: `slugify`, `formatDuration`, `parseCsvLine`) and write at least eight tests covering normal cases, edge cases (empty input, very long input, unusual characters) and errors.
+
+### 2. Fix a bug, TDD style
+Take any bug you've hit in your own code. First write a test that fails because of the bug, then fix the code until it passes. Keep the test, so the bug can't return.
+
+### 3. An end-to-end test
+Install Playwright (`npm init playwright@latest`) and write a test for one of your pages: open it, fill in a form, submit it and check the result on screen. Run it in headed mode to watch the browser do it.

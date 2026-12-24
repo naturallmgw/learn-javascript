@@ -1,0 +1,280 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Security for JavaScript developers"
+track: e
+module: e7
+meta: "about 55 minutes · thinking like an attacker · cross-site scripting (XSS) · dangerous URLs · Content Security Policy · CSRF and cookies · CORS · prototype pollution · secrets in front-end code · supply-chain attacks · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Your JavaScript runs on other people's devices, next to their accounts and their data, and anything a user can type might be written by an attacker. You don't need to be a security expert to avoid the common holes, just to know where they are. This last station on the Purple line walks through the attacks that hit real JavaScript apps and the habits that stop them."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Dom from '../../components/Dom.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e7-security" wide caption="The attacks that hit JavaScript apps most often, what each one does, and the main defence. Nearly all of them come from trusting something you shouldn't: user input, another site, or a package." />
+
+## Think like an attacker
+
+Security starts with one question: **what if the input isn't what I expect?** Input means everything from outside your code: form fields, the URL, data from your own server (which stored what users sent), `localStorage`, messages from other windows, and the packages you install. The rule of thumb: **never trust input; check it, and encode it for wherever it's going.**
+
+Remember too that the browser belongs to the user. Anything in front-end code can be read and changed with the developer tools: hidden fields, disabled buttons, prices in JavaScript, client-side validation. **Real checks must happen on the server** (station N7).
+
+## Cross-site scripting (XSS)
+
+XSS is the classic JavaScript vulnerability: an attacker gets **their** script to run on **your** page, in your users' browsers. Once it runs, it can do anything your own code can: read the page, act as the logged-in user, steal what's in storage, show a fake login form.
+
+It happens when untrusted text is inserted somewhere it's treated as code: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, inline event attributes, `eval`, `new Function`, or `setTimeout` with a string. Station O3 showed the `innerHTML` case. Here are two more, where text ends up inside an attribute and inside a link:
+
+<Dom title="Two more ways in" height="170">
+
+```html
+<div id="a"></div>
+<div id="b"></div>
+<p>The second link looks harmless. Hover over it, then click it.</p>
+```
+
+```js
+// attacker-controlled values, e.g. from a profile form
+const avatar = `x" onerror="console.log('XSS through an attribute!')`;
+const website = "javascript:console.log('XSS through a link!')";
+
+// unsafe: building HTML with a template string
+document.getElementById("a").innerHTML = `<img src="${avatar}" alt="avatar">`;
+
+// unsafe: putting a user's link straight into href
+const link = document.createElement("a");
+link.href = website;             // createElement is safe for text, but not for javascript: URLs
+link.textContent = "My website";
+document.getElementById("b").append(link);
+```
+
+</Dom>
+
+The defences:
+
+1. **Prefer APIs that treat data as data**: `textContent`, `setAttribute` with fixed attribute names, `createElement`. Frameworks such as React, Vue and Svelte escape text automatically, so XSS there mostly comes from their escape hatches (`dangerouslySetInnerHTML`, `v-html`, `{@html}`).
+2. **When you must build HTML from strings, escape** the five special characters `& < > " '`.
+3. **Check URLs** before using them in `href` or `src`: allow only `https:`, `http:`, `mailto:` and relative paths. `javascript:` and `data:` URLs run code or load content you didn't intend.
+4. **Sanitize** rich HTML you must display (from a WYSIWYG editor, say) with a proper library like DOMPurify; never write your own sanitizer with regular expressions.
+5. **Add a Content Security Policy** as a safety net (below).
+
+<Js title="Escaping and checking URLs">
+
+```js
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function safeUrl(input, base = "https://site.example/") {
+  try {
+    const url = new URL(input, base);
+    return ["https:", "http:", "mailto:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+console.log(escapeHtml(`<img src=x onerror="steal()">`));
+for (const u of ["https://ada.dev", "/profile", "javascript:alert(1)", " JaVaScRiPt:alert(1)", "data:text/html,<script>", "mailto:a@b.c"]) {
+  console.log(JSON.stringify(u).padEnd(28), "→", safeUrl(u));
+}
+```
+
+</Js>
+
+Notice the mixed-case `JaVaScRiPt:` with a leading space: browsers accept it, which is why you parse with `URL` rather than checking `startsWith("javascript:")`.
+
+## Content Security Policy
+
+A **Content Security Policy** (CSP) is an HTTP header (or a `<meta>` tag) telling the browser which scripts, styles and connections the page may use. A strict policy blocks inline scripts and scripts from unknown sites, so even if an attacker injects a `<script>` or an `onerror`, the browser refuses to run it:
+
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+Start with `Content-Security-Policy-Report-Only` to see what would break, then enforce it. Avoid `'unsafe-inline'` and `'unsafe-eval'` in `script-src`, which switch off most of the protection. Newer browsers also support **Trusted Types**, which make `innerHTML` and friends refuse plain strings altogether.
+
+## CSRF and cookies
+
+**Cross-site request forgery** tricks a logged-in user's browser into sending a request to your site from someone else's page: a hidden form on `evil.example` that posts to `bank.example/transfer`. The browser used to attach the bank's cookies automatically, so the bank saw a valid, logged-in request.
+
+The defences live mostly on the server, but you should know them:
+
+- Session cookies set with **`SameSite=Lax`** (the default in modern browsers) or `Strict` aren't sent on cross-site form posts.
+- Also mark them **`HttpOnly`** (JavaScript can't read them, so XSS can't steal them) and **`Secure`** (HTTPS only).
+- For extra safety, state-changing requests carry a **CSRF token** that another site can't know, or check the `Origin` header.
+- Never change data with `GET` requests; links and images can trigger those from anywhere.
+
+## CORS: a protection, not an obstacle
+
+By default, a page's JavaScript can only **read responses** from its own origin: the **same-origin policy**. Otherwise any site you visit could read your email from another tab. **CORS** (Cross-Origin Resource Sharing) is how a server opts in to letting other origins read its responses, with headers such as `Access-Control-Allow-Origin: https://app.example`.
+
+When `fetch` fails with a CORS error, the fix is on the **server** you're calling (or a server of your own in between). Setting `Access-Control-Allow-Origin: *` on an API that uses cookies or returns private data, or turning off CORS with a browser extension, are not fixes.
+
+## Prototype pollution
+
+A JavaScript-specific bug: code that merges untrusted JSON into objects can be tricked into writing to `Object.prototype` through a key named `__proto__`, adding a property to **every** object in the program. If some code later checks `if (user.isAdmin)`, every user may suddenly be an admin.
+
+<Js title="Prototype pollution">
+
+```js
+function merge(target, source) {
+  for (const key in source) {
+    if (typeof source[key] === "object" && source[key] !== null) {
+      target[key] ??= {};
+      merge(target[key], source[key]);
+    } else {
+      target[key] = source[key];
+    }
+  }
+  return target;
+}
+
+const settings = {};
+const fromUser = JSON.parse('{"theme": "dark", "__proto__": {"isAdmin": true}}');
+merge(settings, fromUser);
+
+const someOtherUser = {};
+console.log("a brand-new object isAdmin?", someOtherUser.isAdmin);   // true!
+delete Object.prototype.isAdmin; // clean up the damage
+console.log("after cleanup:", ({}).isAdmin);
+```
+
+</Js>
+
+Defences: skip the keys `__proto__`, `constructor` and `prototype` when merging; use `Map` for data keyed by user input; create dictionaries with `Object.create(null)`; validate input against a schema (libraries such as Zod do this); and use `structuredClone` or well-maintained libraries rather than home-made deep merges.
+
+## Secrets don't belong in front-end code
+
+Everything shipped to the browser is public: your bundle, environment variables built into it (station P3), and every request the page makes, visible in the Network panel. API keys for paid services, database passwords and signing secrets must stay on a server that the front end calls. Some keys are meant to be public (a Firebase web config, a map tile key restricted to your domain); a secret key is not, however well you hide or minify it.
+
+Also never put secrets in your git repository, even a private one. Use environment variables on the server, add `.env` to `.gitignore`, and if a secret is ever committed, **revoke it** and make a new one: deleting the commit isn't enough, because copies exist.
+
+## Supply-chain attacks
+
+Your app runs code from hundreds of packages (station P2), and attackers know it. They publish look-alike names (**typo-squatting**), take over abandoned packages, or compromise a maintainer's account and publish a malicious version that steals secrets during `npm install`. Habits that help:
+
+- Keep dependencies few, popular and maintained, and commit your **lock file**; install with `npm ci` in CI.
+- Run `npm audit` and keep packages updated with Dependabot or Renovate, but don't auto-merge major updates blindly.
+- Be wary of install scripts; tools such as pnpm can block them for packages you don't trust.
+- Load third-party scripts from a CDN with **Subresource Integrity** (`integrity="sha384-..."`), so the browser refuses a file that's been changed.
+- Turn on two-factor authentication for your npm and GitHub accounts.
+
+<Callout kind="tip" title="Where to learn more">
+The OWASP Top 10 lists the most serious web risks, and the OWASP Cheat Sheet Series has short, practical guides on XSS, CSP, CSRF, authentication and more. MDN's security pages explain each browser feature mentioned here.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `escapeHtml(text)` that replaces `&`, `<`, `>`, `&quot;` and `'` with `&amp;amp;`, `&amp;lt;`, `&amp;gt;`, `&amp;quot;` and `&amp;#39;`, so text can go safely into HTML and attribute values. Make sure `&` is handled so nothing gets escaped twice.">
+
+```js
+function escapeHtml(text) {
+  return text.replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("&", "&amp;");
+}
+```
+
+```js
+function escapeHtml(text) {
+  const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  return String(text).replace(/[&<>"']/g, (c) => map[c]);
+}
+```
+
+```js
+return [escapeHtml(`<b class="x">Tom & Jerry's</b>`), escapeHtml("5 > 3 && 2 < 4"), escapeHtml("plain")];
+```
+
+</JsCh>
+
+<JsCh ask="Write `safeHref(input)` that returns the full address for links that are safe to put in an `href`: `https:`, `http:` and `mailto:` addresses, and relative paths (resolve them against `https://site.example/`). Return `null` for anything else, including `javascript:` and `data:` in any letter case or with spaces in front, and for text that can’t be parsed.">
+
+```js
+function safeHref(input) {
+  return input.startsWith("javascript:") ? null : input;
+}
+```
+
+```js
+function safeHref(input) {
+  try {
+    const url = new URL(input, "https://site.example/");
+    return ["https:", "http:", "mailto:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+```
+
+```js
+return ["https://ada.dev/blog", "/about?x=1", "  JavaScript:alert(1)", "data:text/html,hi", "mailto:hi@ada.dev", "http://[bad", "vbscript:x"].map(safeHref);
+```
+
+</JsCh>
+
+<JsCh ask="Write `safeMerge(target, source)` that deep-merges plain objects from `source` into `target` (like the lab’s `merge`) but skips the keys `__proto__`, `constructor` and `prototype` at every level, so untrusted JSON can’t pollute prototypes. Return `target`.">
+
+```js
+function safeMerge(target, source) {
+  for (const key in source) {
+    if (typeof source[key] === "object" && source[key] !== null) {
+      target[key] ??= {};
+      safeMerge(target[key], source[key]);
+    } else target[key] = source[key];
+  }
+  return target;
+}
+```
+
+```js
+function safeMerge(target, source) {
+  for (const key of Object.keys(source)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    const value = source[key];
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      if (typeof target[key] !== "object" || target[key] === null) target[key] = {};
+      safeMerge(target[key], value);
+    } else {
+      target[key] = value;
+    }
+  }
+  return target;
+}
+```
+
+```js
+const evil = JSON.parse('{"a": 1, "nested": {"b": 2, "__proto__": {"polluted": true}}, "__proto__": {"isAdmin": true}, "constructor": {"prototype": {"x": 1}}}');
+const out = safeMerge({ nested: { c: 3 } }, evil);
+const leaked = ({}).isAdmin || ({}).polluted || ({}).x || false;
+delete Object.prototype.isAdmin; delete Object.prototype.polluted; delete Object.prototype.x;
+return [out, leaked];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which of these can lead to XSS when given user text?", ["textContent", "innerHTML", "classList.add", "setAttribute(\"alt\", text)"], 1, "innerHTML parses the text as HTML, so injected tags and handlers run."],
+  ["A user's 'website' field contains `javascript:steal()`. What's the risk if you put it in an href?", ["None", "Clicking the link runs the attacker's code", "The page won't load", "The link opens in a new tab"], 1, "Only allow http, https, mailto and relative links."],
+  ["What does an HttpOnly cookie protect against?", ["CSRF", "JavaScript, including injected scripts, reading the cookie", "Slow networks", "CORS errors"], 1, "SameSite is the main protection against CSRF."],
+  ["A fetch fails with a CORS error. Where is the fix?", ["In your fetch options", "On the server you're calling, which must allow your origin", "In a browser extension", "In your CSS"], 1, "CORS is the server opting in to being read by other origins."],
+  ["Where should a paid API's secret key live?", ["In a VITE_ variable", "Minified in the bundle", "On a server the front end calls", "In localStorage"], 2, "Anything shipped to the browser is public."],
+]} />
+
+## Exercises
+
+### 1. Audit your own code
+Search a project of yours for `innerHTML`, `insertAdjacentHTML`, `eval`, `new Function` and `href =`. For each one, decide where the data comes from and whether it can contain user text. Fix any that can, using `textContent`, `createElement`, escaping or URL checks.
+
+### 2. Add a Content Security Policy
+Add a strict CSP `<meta>` tag to a page of yours, starting from `default-src 'self'`. Open the console and fix every violation it reports (usually by moving inline scripts and styles into files), until the page works with no `'unsafe-inline'`.
+
+### 3. Check your dependencies
+Run `npm audit` on a project, read one of the advisories it reports in full, and work out whether your app actually uses the vulnerable function. Then set up Dependabot on the repository with a weekly schedule.

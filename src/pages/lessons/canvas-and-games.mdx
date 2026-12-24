@@ -188,7 +188,7 @@ For games, don't move things inside `keydown` handlers: key repeat is slow and u
 
 The simplest collision test is between two **axis-aligned rectangles** (boxes that aren't rotated): they overlap unless one is completely to the left, right, above or below the other. For a ball and a box, find the point of the box nearest the ball's centre and check whether it's closer than the radius. Station K5 and the game capstone (Y2) go further.
 
-<Dom title="A small paddle game" parts="html js" height="300" nocheck>
+<Dom title="A small paddle game" parts="html js" height="330" nocheck>
 
 ```html
 <canvas id="c" width="420" height="260" tabindex="0" style="border:1px solid #ccd; border-radius:8px; max-width:100%"></canvas>

@@ -1,0 +1,316 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "npm and packages"
+track: e
+module: e2
+meta: "about 50 minutes · package.json · installing and removing packages · dependencies and devDependencies · semantic versioning · lock files · npm scripts · npx · choosing packages wisely · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Nobody writes everything from scratch. npm, the Node package manager, gives you access to millions of open-source packages, and its tools are how almost every JavaScript project is set up, built and run. In this station you'll learn what package.json says, how version numbers work, why the lock file matters, and how to choose packages you won't regret."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e2-npm" wide caption="package.json lists the packages you want and which versions are acceptable. npm install works out exact versions for them and everything they depend on, records the result in package-lock.json, and downloads them into node_modules." />
+
+## Packages and the registry
+
+A **package** is a folder of code with a `package.json` file describing it. The **npm registry** (npmjs.com) hosts more than two million of them, from tiny helpers to whole frameworks. The `npm` command comes with Node.js (station N1), and alternatives such as **pnpm**, **Yarn** and **Bun** use the same registry and the same `package.json`.
+
+You'll do this in a terminal, not in the browser, so this station shows commands and their effects, with labs that build the logic behind them.
+
+```bash
+mkdir my-app && cd my-app
+npm init -y                 # creates package.json with defaults
+npm install date-fns        # adds a dependency (short: npm i date-fns)
+npm install -D vitest       # adds a development-only dependency
+npm uninstall date-fns      # removes it again
+npm install                 # installs everything package.json lists (after a fresh clone)
+npm update                  # moves to the newest versions your ranges allow
+npm outdated                # shows what's behind
+```
+
+## package.json
+
+```json
+{
+  "name": "my-app",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "date-fns": "^4.1.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0",
+    "eslint": "^9.30.0"
+  },
+  "engines": { "node": ">=20" }
+}
+```
+
+- **`dependencies`** are needed when the app runs: libraries your code imports.
+- **`devDependencies`** are only needed while developing: build tools, test runners, linters. A bundled website ships none of them.
+- **`"type": "module"`** makes `.js` files ES modules (station P1).
+- **`scripts`** are named commands. `npm run build` runs the `build` script; `npm test` and `npm start` work without `run`. Scripts can use any tool installed in the project, because npm adds `node_modules/.bin` to the path while they run.
+- Packages you publish also have `main`, `exports`, `files`, `license` and `repository` fields.
+
+## Semantic versioning
+
+Package versions follow **semantic versioning** (semver): **MAJOR.MINOR.PATCH**, such as `4.1.2`.
+
+- **PATCH** goes up for bug fixes that change nothing else.
+- **MINOR** goes up for new features that don't break existing code.
+- **MAJOR** goes up for **breaking changes**: your code may need updating.
+- Versions below `1.0.0` are treated as unstable: `0.x` minor bumps may break things.
+- Pre-releases add a label: `5.0.0-beta.2` comes before `5.0.0`.
+
+In `package.json` you write a **range** saying which versions you accept:
+
+| Range | Means | Matches |
+| --- | --- | --- |
+| `4.1.2` | exactly that version | `4.1.2` only |
+| `^4.1.2` | compatible: same major | `4.1.2` up to, not including, `5.0.0` |
+| `~4.1.2` | same major and minor | `4.1.2` up to, not including, `4.2.0` |
+| `>=4.1.0 <5` | anything in between | |
+| `*` or `latest` | anything | |
+
+`npm install` writes `^` ranges by default: you'll get bug fixes and new features automatically, but not breaking changes. Comparing versions isn't the same as comparing strings, as the first lab shows:
+
+<Js title="Comparing version numbers">
+
+```js
+const versions = ["1.10.0", "1.2.0", "1.9.3", "2.0.0", "1.2.10", "0.9.0"];
+
+console.log("as strings:", [...versions].sort());     // wrong: "1.10.0" before "1.2.0"
+
+const parse = (v) => v.split(".").map(Number);
+function compare(a, b) {
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+console.log("as versions:", [...versions].sort(compare));
+console.log("is 1.10.0 newer than 1.9.3?", compare("1.10.0", "1.9.3") > 0);
+```
+
+</Js>
+
+## The lock file
+
+A range like `^4.1.0` could mean `4.1.0` today and `4.6.2` next month, and so could the ranges of every package **it** depends on. Without care, two developers (or your computer and the server) could install different code from the same `package.json`. **`package-lock.json`** fixes that: it records the **exact** version of every package in the whole tree, and where it came from, with a checksum.
+
+- Commit `package-lock.json` to version control. Never edit it by hand.
+- **Never** commit `node_modules`: it's huge and can always be rebuilt. Put it in `.gitignore`.
+- On servers and in CI, use **`npm ci`**: it installs exactly what the lock file says, and fails if `package.json` and the lock file disagree.
+
+## The dependency tree
+
+Your packages have their own dependencies, which have theirs. A small app with ten direct dependencies can easily install several hundred packages. npm **deduplicates**: when two packages need compatible versions of the same package, one copy is shared at the top of `node_modules`; only conflicting versions get their own nested copy. `npm ls` shows the tree, and `npm explain some-package` tells you why it's there.
+
+<Js title="Why so many packages?">
+
+```js
+// a tiny model of a registry: each package version lists its own dependencies
+const registry = {
+  "web-app": ["router", "http-client", "date-lib"],
+  "router": ["path-matcher", "events"],
+  "http-client": ["events", "retry"],
+  "date-lib": [],
+  "path-matcher": [],
+  "events": [],
+  "retry": ["events"],
+};
+
+function installTree(name, seen = new Set(), depth = 0) {
+  console.log("  ".repeat(depth) + name + (seen.has(name) ? "  (already installed, shared)" : ""));
+  if (seen.has(name)) return seen;
+  seen.add(name);
+  for (const dep of registry[name]) installTree(dep, seen, depth + 1);
+  return seen;
+}
+
+const installed = installTree("web-app");
+console.log(`${registry["web-app"].length} direct dependencies → ${installed.size - 1} packages installed`);
+```
+
+</Js>
+
+## npx and running tools
+
+`npx some-tool` runs a package's command line tool: the project's own copy if it's installed, otherwise a temporary download. It's how you run one-off tools and project generators:
+
+```bash
+npx create-vite@latest my-site      # scaffold a new project
+npx prettier --write .              # run the project's Prettier
+npx serve .                         # start a quick local web server
+```
+
+Since a downloaded tool runs with your permissions, check the spelling of what you `npx`: typo-squatting (publishing `reactt` or `lodahs`) is a real attack.
+
+## Choosing packages wisely
+
+Each dependency is code you didn't write but are responsible for: its bugs, its size and its security. Before you install one, check:
+
+- **Do you need it?** A one-line helper you can write yourself (padding a string, checking an array is empty) doesn't need a package. Modern JavaScript has built in much of what old utility libraries were for.
+- **Is it maintained?** Look at its repository: recent releases, open issues being answered, more than one maintainer.
+- **How big is it, and how many dependencies does it pull in?** Sites such as bundlephobia and pkg-size show the cost.
+- **Is it popular and well known?** Weekly downloads and stars aren't everything, but obscure packages get less scrutiny.
+- **What's the licence?** MIT, Apache-2.0 and ISC are permissive; GPL has conditions for software you distribute.
+
+`npm audit` checks your tree against a database of known vulnerabilities, and `npm audit fix` updates what it safely can. Tools such as Dependabot or Renovate open pull requests to keep dependencies current. Station P7 covers supply-chain attacks in more depth.
+
+<Js title="Reading a package.json">
+
+```js
+const pkg = JSON.parse(`{
+  "name": "shop", "version": "2.3.1", "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "test": "vitest run" },
+  "dependencies": { "date-fns": "^4.1.0", "zod": "~3.24.1", "nanoid": "5.1.5" },
+  "devDependencies": { "vite": "^7.0.0", "vitest": "^3.2.0" }
+}`);
+
+console.log(`${pkg.name}@${pkg.version}`);
+console.log("run these with npm run:", Object.keys(pkg.scripts).join(", "));
+for (const [name, range] of Object.entries(pkg.dependencies)) {
+  const kind = range.startsWith("^") ? "same major" : range.startsWith("~") ? "same minor" : "exact";
+  console.log(`  ${name.padEnd(10)} ${range.padEnd(8)} ${kind}`);
+}
+console.log("shipped with the app:", Object.keys(pkg.dependencies).length, "| dev only:", Object.keys(pkg.devDependencies).length);
+```
+
+</Js>
+
+<Callout kind="tip" title="Publishing your own">
+Publishing is `npm login` then `npm publish`. Before you do, set `files` or an `.npmignore` so you don't ship tests or secrets, use `exports` to say which files people may import, and run `npm pack --dry-run` to see exactly what would be uploaded.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `compareVersions(a, b)` for versions like `2.10.3`: return a negative number if `a` is older, positive if newer, 0 if equal. Then use it in `newest(list)` to return the newest version in a list.">
+
+```js
+function compareVersions(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function newest(list) {
+  return [...list].sort(compareVersions).at(-1);
+}
+```
+
+```js
+function compareVersions(a, b) {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+function newest(list) {
+  return [...list].sort(compareVersions).at(-1);
+}
+```
+
+```js
+return [
+  Math.sign(compareVersions("1.10.0", "1.9.9")),
+  Math.sign(compareVersions("2.0.0", "10.0.0")),
+  compareVersions("3.4.5", "3.4.5"),
+  newest(["1.2.0", "1.10.1", "1.9.0", "0.20.0"]),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `satisfies(version, range)` for three kinds of range: an exact version, `^x.y.z` (same major, at least x.y.z) and `~x.y.z` (same major and minor, at least x.y.z). Ignore the 0.x special case.">
+
+```js
+function satisfies(version, range) {
+  return version === range.replace(/^[\^~]/, "");
+}
+```
+
+```js
+function satisfies(version, range) {
+  const v = version.split(".").map(Number);
+  const op = range[0] === "^" || range[0] === "~" ? range[0] : "";
+  const r = range.slice(op.length).split(".").map(Number);
+  const atLeast = v[0] !== r[0] ? v[0] > r[0] : v[1] !== r[1] ? v[1] > r[1] : v[2] >= r[2];
+  if (op === "^") return v[0] === r[0] && atLeast;
+  if (op === "~") return v[0] === r[0] && v[1] === r[1] && atLeast;
+  return v.join(".") === r.join(".");
+}
+```
+
+```js
+return [
+  satisfies("4.6.2", "^4.1.0"), satisfies("5.0.0", "^4.1.0"), satisfies("4.0.9", "^4.1.0"),
+  satisfies("3.24.9", "~3.24.1"), satisfies("3.25.0", "~3.24.1"), satisfies("3.24.0", "~3.24.1"),
+  satisfies("1.2.3", "1.2.3"), satisfies("1.2.4", "1.2.3"),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `pickVersion(available, range)` that returns the newest version in `available` that satisfies `range` (as in the last challenge), or `null` if none does. This is what npm does for each dependency. You can include your `satisfies` and a version comparison in your answer.">
+
+```js
+function pickVersion(available, range) {
+  return available.at(-1);
+}
+```
+
+```js
+function satisfies(version, range) {
+  const v = version.split(".").map(Number);
+  const op = range[0] === "^" || range[0] === "~" ? range[0] : "";
+  const r = range.slice(op.length).split(".").map(Number);
+  const atLeast = v[0] !== r[0] ? v[0] > r[0] : v[1] !== r[1] ? v[1] > r[1] : v[2] >= r[2];
+  if (op === "^") return v[0] === r[0] && atLeast;
+  if (op === "~") return v[0] === r[0] && v[1] === r[1] && atLeast;
+  return v.join(".") === r.join(".");
+}
+function pickVersion(available, range) {
+  const cmp = (a, b) => {
+    const x = a.split(".").map(Number), y = b.split(".").map(Number);
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  };
+  const ok = available.filter((v) => satisfies(v, range)).sort(cmp);
+  return ok.length ? ok.at(-1) : null;
+}
+```
+
+```js
+const releases = ["3.9.0", "4.0.0", "4.1.0", "4.10.2", "4.2.5", "5.0.0", "4.1.7"];
+return [pickVersion(releases, "^4.1.0"), pickVersion(releases, "~4.1.0"), pickVersion(releases, "5.0.0"), pickVersion(releases, "^6.0.0")];
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A linter your project uses only while developing belongs in…", ["dependencies", "devDependencies", "scripts", "engines"], 1, "devDependencies aren't needed to run or ship the app."],
+  ["A package goes from 2.4.1 to 3.0.0. What does that tell you?", ["A bug fix", "A new feature, nothing broken", "A breaking change", "Nothing"], 2, "The major number changes for breaking changes."],
+  ["Which versions does `^1.4.0` accept?", ["Only 1.4.0", "1.4.x only", "1.4.0 up to but not including 2.0.0", "Anything newer than 1.4.0"], 2, "Caret ranges allow minor and patch updates."],
+  ["Why commit package-lock.json?", ["It makes installs faster only", "So everyone installs exactly the same versions", "npm requires it to publish", "It holds your passwords"], 1, "It pins the whole dependency tree."],
+  ["What should you do with node_modules?", ["Commit it", "Ignore it in version control and rebuild with npm install or npm ci", "Delete package.json", "Upload it to the registry"], 1, "It's generated and can be huge."],
+]} />
+
+## Exercises
+
+### 1. Set up a project
+Create a folder, run `npm init -y`, set `"type": "module"`, install one small dependency (such as `nanoid`) and one dev dependency (such as `prettier`). Add `start` and `format` scripts, use both, and look at what changed in `package.json`, `package-lock.json` and `node_modules`.
+
+### 2. Explore a dependency tree
+Install a popular package with many dependencies (for example `express`) and run `npm ls --all`. How many packages did one install bring in? Use `npm explain` on one deep package to see why it's there.
+
+### 3. Replace a dependency
+Find a small utility package used in a project of yours, or pick `left-pad`, `is-odd` or `lodash.uniq`. Write the same function yourself in a few lines with modern JavaScript, with tests for its edge cases. When is a package still the better choice?

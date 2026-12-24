@@ -1,0 +1,280 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Linting and formatting"
+track: e
+module: e4
+meta: "about 40 minutes · why style arguments are a waste of time · Prettier · ESLint and its rules · fixing automatically · editor integration · running checks before commits and in CI · EditorConfig · 2 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Two tools quietly keep professional codebases tidy and catch bugs before anyone runs the code. A formatter makes every file look the same, so nobody argues about spaces again. A linter reads your code and points out mistakes and risky patterns. In this station you'll set both up, learn how they work by building tiny versions, and make them run automatically."
+---
+import Fig from '../../components/Fig.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="e4-lint" wide caption="The same messy code goes to two tools. Prettier rewrites how it looks and never changes what it does. ESLint leaves the layout alone and reports likely bugs, such as an assignment where a comparison was meant." />
+
+## Formatting: Prettier
+
+Teams used to spend real time debating tabs or spaces, single or double quotes, and where braces go. A **formatter** ends that by rewriting every file into one consistent style. **Prettier** is the standard for JavaScript, TypeScript, CSS, HTML, JSON and Markdown; Biome and dprint are faster alternatives with almost the same output.
+
+```bash
+npm install -D prettier
+npx prettier --write .        # format every file
+npx prettier --check .        # report unformatted files without changing them (for CI)
+```
+
+Prettier has very few options on purpose. A typical `.prettierrc`:
+
+```json
+{ "printWidth": 100, "singleQuote": false, "trailingComma": "all" }
+```
+
+The point isn't which style; it's that nobody thinks about it any more, and code reviews talk about what code does instead of where its commas are. Prettier works by parsing your code into a syntax tree and printing the tree again from scratch, which is why it never changes behaviour.
+
+## Linting: ESLint
+
+A **linter** analyses code without running it and reports problems:
+
+- **Likely bugs**: using a variable that doesn't exist, assigning in an `if` condition, unreachable code, a `switch` case that falls through by accident, comparing with `NaN`.
+- **Risky patterns**: `==` instead of `===`, `eval`, unused variables (often a sign of a typo), promises that are created but never awaited.
+- **Consistency rules** your team chooses.
+
+Several of these mistakes don't cause an error when the code runs. They just do the wrong thing, which is exactly why a tool that reads the code is so valuable:
+
+<Js title="Bugs that run without complaint">
+
+```js
+// 1. assignment instead of comparison: always true, and it changes the value
+let stock = 0;
+if (stock = 0) console.log("out of stock");     // never prints
+console.log("stock is now", stock);
+
+// 2. a typo creates a different variable, so the total never changes
+let total = 10;
+const prices = [5, 7];
+for (const p of prices) { const totl = total + p; }
+console.log("total", total);
+
+// 3. unreachable code
+function price(n) {
+  return n * 1.2;
+  console.log("never runs");
+}
+console.log(price(10));
+
+// 4. NaN is never equal to anything, even itself
+const value = Number("abc");
+console.log(value === NaN ? "not a number" : "a number?!", "| use Number.isNaN:", Number.isNaN(value));
+```
+
+</Js>
+
+ESLint would flag all four: `no-cond-assign`, `no-unused-vars`, `no-unreachable` and `use-isnan`.
+
+### Setting up ESLint
+
+```bash
+npm init @eslint/config@latest     # answers a few questions and writes the config
+npx eslint .                        # report problems
+npx eslint . --fix                  # fix the ones that can be fixed automatically
+```
+
+Modern ESLint uses a "flat" config file, `eslint.config.js`:
+
+```js
+import js from "@eslint/js";
+import globals from "globals";
+
+export default [
+  js.configs.recommended,                         // a well-chosen set of rules
+  {
+    languageOptions: { globals: globals.browser },// window, document… exist
+    rules: {
+      eqeqeq: "error",                            // require === and !==
+      "no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
+      "prefer-const": "error",
+    },
+  },
+];
+```
+
+Each rule is `"off"`, `"warn"` or `"error"`. Plugins add rules for TypeScript (`typescript-eslint`), React (`eslint-plugin-react-hooks`), accessibility (`eslint-plugin-jsx-a11y`), imports and more. To silence a rule for one line, write a comment with a reason:
+
+```js
+// eslint-disable-next-line no-console -- this script is a command-line tool
+console.log(report);
+```
+
+## How a linter works
+
+Real linters parse code into an **abstract syntax tree** (AST) and walk it, letting each rule look at the nodes it cares about. Our toy works line by line with regular expressions, which is far less reliable but shows the idea: rules, messages and positions.
+
+<Js title="A tiny linter">
+
+```js
+const source = `var count = 0;
+function add(x) {
+  if (x == null) return count;
+  debugger;
+  count = count + x
+  return count;
+}`;
+
+const rules = [
+  { id: "no-var", test: /\bvar\s/, message: "Use let or const instead of var." },
+  { id: "eqeqeq", test: /[^=!]==[^=]|!=[^=]/, message: "Use === or !== to avoid type coercion." },
+  { id: "no-debugger", test: /\bdebugger\b/, message: "Remove debugger statements." },
+  { id: "semi", test: /[\w)\]]\s*$/, message: "Missing semicolon." },
+];
+
+const problems = [];
+source.split("\n").forEach((line, i) => {
+  for (const rule of rules) {
+    const m = line.match(rule.test);
+    if (m) problems.push(`${i + 1}:${m.index + 1}  ${rule.message}  (${rule.id})`);
+  }
+});
+console.log(problems.join("\n"));
+console.log(`\n✖ ${problems.length} problems`);
+```
+
+</Js>
+
+The semicolon rule only fires when a line ends in a letter, digit, `)` or `]`, so it skips line 2, which ends in `{`, and catches line 5. But it would wrongly flag a line ending in `else`, and every rule here would be fooled by the same text inside a string or a comment. That brittleness is why real tools use a parser.
+
+## Make it automatic
+
+Tools you have to remember to run don't get run. Wire them in at three levels:
+
+1. **In your editor.** Install the Prettier and ESLint extensions for VS Code (or your editor) and turn on **format on save**. Problems are underlined as you type.
+2. **Before each commit.** `husky` and `lint-staged` run the tools on just the files you're committing, so unformatted or broken code never enters the history.
+3. **In CI.** A GitHub Actions job runs `npm run lint` and `prettier --check` on every pull request, so nothing slips through even if someone's editor isn't set up.
+
+```json
+"scripts": {
+  "lint": "eslint .",
+  "format": "prettier --write .",
+  "check": "prettier --check . && eslint ."
+}
+```
+
+Let the formatter own formatting and the linter own correctness: switch off ESLint's style rules (the recommended config already does) so the two never fight. An `.editorconfig` file sets basics such as indentation and line endings for every editor, even for file types the tools don't handle.
+
+<Callout kind="tip" title="Adopting rules in an old codebase">
+Switching on strict rules in a big existing project can produce thousands of warnings. Turn rules on one at a time, fix them with `--fix` where possible, and set new rules to `"warn"` before `"error"`. Format the whole codebase in one commit of its own, so the history stays readable.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `lint(source)` that returns a list of messages, one per problem, in the form `3: use ===` for a loose `==` or `!=` on line 3 (not `===` or `!==`), and `1: no var` for a line using `var`. Check each line for `var` first, then for loose equality, and report each kind at most once per line.">
+
+```js
+function lint(source) {
+  return source.split("\n").flatMap((line, i) => line.includes("==") ? [`${i + 1}: use ===`] : []);
+}
+```
+
+```js
+function lint(source) {
+  const out = [];
+  source.split("\n").forEach((line, i) => {
+    if (/\bvar\s/.test(line)) out.push(`${i + 1}: no var`);
+    if (/(^|[^=!])(==|!=)(?!=)/.test(line)) out.push(`${i + 1}: use ===`);
+  });
+  return out;
+}
+```
+
+```js
+return lint(`var a = 1;
+if (a === 1) {}
+if (a == "1") {}
+var b = a != 2;
+const c = a !== 3;`);
+```
+
+</JsCh>
+
+<JsCh ask="Write `doubleQuotes(code)` that turns single-quoted strings into double-quoted ones, like a formatter would. Only convert strings that contain no double quote, and leave the rest exactly as they are. Strings have no escaped quotes in this challenge.">
+
+```js
+function doubleQuotes(code) {
+  return code.replaceAll("'", '"');
+}
+```
+
+```js
+function doubleQuotes(code) {
+  return code.replace(/'([^'\n]*)'/g, (m, inner) => (inner.includes('"') ? m : `"${inner}"`));
+}
+```
+
+```js
+return doubleQuotes(`const a = 'hello';
+const b = 'say "hi"';
+const c = "it's fine";
+log('x', 'y');`);
+```
+
+</JsCh>
+
+<JsCh ask="Write `reindent(code)` that re-indents code by brace depth, two spaces per level: trim each line, lower the depth before a line that starts with `}`, write the line, then raise the depth by its number of `{` minus its other `}`. Keep empty lines empty.">
+
+```js
+function reindent(code) {
+  return code.split("\n").map((l) => l.trim()).join("\n");
+}
+```
+
+```js
+function reindent(code) {
+  let depth = 0;
+  return code.split("\n").map((raw) => {
+    const line = raw.trim();
+    if (!line) return "";
+    if (line.startsWith("}")) depth = Math.max(0, depth - 1);
+    const out = "  ".repeat(depth) + line;
+    const opens = (line.match(/\{/g) || []).length;
+    const closes = (line.match(/\}/g) || []).length - (line.startsWith("}") ? 1 : 0);
+    depth = Math.max(0, depth + opens - closes);
+    return out;
+  }).join("\n");
+}
+```
+
+```js
+return reindent(`function f(x) {
+        if (x) {
+return 1;
+    } else {
+  return { a: 2 };
+      }
+
+}`);
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does a formatter like Prettier change?", ["What the code does", "Only how the code looks", "Variable names", "Which libraries you use"], 1, "It reprints the syntax tree, so behaviour never changes."],
+  ["Which problem would a linter catch that doesn't throw an error at run time?", ["A syntax error", "`if (x = 0)` instead of `if (x === 0)`", "A missing file", "A network failure"], 1, "That's the no-cond-assign rule."],
+  ["Why do real linters parse code into a syntax tree instead of using regular expressions?", ["Trees are faster to type", "Regexes can't tell code from strings and comments reliably", "ESLint can't use regex", "Syntax trees are smaller"], 1, "A parser knows exactly what each piece of code is."],
+  ["Where should lint and format checks run?", ["Only on the main developer's laptop", "In the editor, before commits and in CI", "Only after deploying", "Never automatically"], 1, "Automating them means nobody has to remember."],
+  ["How should ESLint and Prettier share work?", ["ESLint handles style and Prettier bugs", "Prettier handles formatting, ESLint correctness, with ESLint's style rules off", "Use only one of them", "Run them on alternate days"], 1, "Otherwise they fight over the same characters."],
+]} />
+
+## Exercises
+
+### 1. Set up both tools
+In a project of yours, install Prettier and ESLint, add `format`, `lint` and `check` scripts, and turn on format on save in your editor. Run `eslint .` and fix (or deliberately disable, with a reason) everything it reports.
+
+### 2. Write a real rule
+ESLint rules are short JavaScript files that visit syntax tree nodes. Using the ESLint documentation on custom rules and astexplorer.net, write a rule that forbids `alert()` calls, and test it on a small file.
+
+### 3. Block bad commits
+Add `husky` and `lint-staged` so that every commit runs Prettier and ESLint on the staged files. Try to commit a file with `==` and an unused variable, and watch the commit get stopped.
