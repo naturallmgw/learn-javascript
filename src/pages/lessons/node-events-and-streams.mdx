@@ -1,0 +1,325 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Events and streams in Node"
+track: n
+module: n3
+meta: "about 60 minutes · EventEmitter · on, once, off and emit · the error event · readable, writable and transform streams · async iteration over streams · pipeline · reading big files line by line · backpressure · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Two ideas run through all of Node: objects that emit events, and streams that move data a chunk at a time. Servers, files, sockets and child processes are all built on them. This station shows how to use and build both, and ends with a log analyser that reads a file of 30,000 lines while holding only a few kilobytes in memory."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n3-stream" wide caption="A stream reads a source in chunks and passes each one along: through transforms that change it, into a writable destination. If the destination falls behind, backpressure tells the source to wait, so memory use stays small." />
+
+## EventEmitter
+
+Many Node objects are **event emitters**: a server emits `request`, a stream emits `data` and `end`, a process emits `exit`. It's the same pattern as `addEventListener` in the browser (station D4), with shorter names. Your own classes can extend `EventEmitter` too:
+
+<Node title="An event emitter of your own">
+
+```js
+import { EventEmitter, once } from "node:events";
+
+class Oven extends EventEmitter {
+  #temp = 20;
+  heatTo(target) {
+    this.emit("start", target);
+    const timer = setInterval(() => {
+      this.#temp += 60;
+      this.emit("temperature", this.#temp);
+      if (this.#temp >= target) {
+        clearInterval(timer);
+        this.emit("ready", this.#temp);
+      }
+    }, 20);
+  }
+}
+
+const oven = new Oven();
+oven.on("start", (t) => console.log(`heating to ${t}°C`));
+const log = (t) => console.log(" …", t);
+oven.on("temperature", log);
+oven.once("ready", (t) => {
+  console.log("ready at", t);
+  oven.off("temperature", log);                     // stop listening
+});
+
+oven.heatTo(200);
+const [temp] = await once(oven, "ready");            // await an event as a promise
+console.log("awaited:", temp, "· listeners left:", oven.listenerCount("temperature"));
+```
+
+</Node>
+
+- `on(name, fn)` adds a listener, `once` adds one that removes itself after the first call, and `off` removes one (pass the same function).
+- `emit(name, ...args)` calls every listener **synchronously**, in the order they were added, and returns whether there were any.
+- `once(emitter, name)` from `node:events` turns the next event into a promise.
+
+The **`error`** event is special: if something emits `error` and nobody is listening, Node throws it, which usually crashes the program. Always add an error listener to emitters that can fail, such as streams and servers.
+
+## Streams
+
+Reading a whole file with `readFile` is fine for a settings file. For a 4 GB log, a video upload or a database export, loading everything into memory at once is slow at best and impossible at worst. A **stream** handles the data in chunks (64 KB by default for files) as it arrives. There are four kinds:
+
+- **Readable**: a source of chunks. Files (`createReadStream`), incoming HTTP requests, `process.stdin`.
+- **Writable**: a destination. Files (`createWriteStream`), HTTP responses, `process.stdout`.
+- **Duplex**: both at once, such as a network socket.
+- **Transform**: a duplex that changes data as it passes through, such as compression (`zlib`) or your own parsers.
+
+The easiest way to read a stream is `for await`: every readable stream is an async iterable. Combined with `readline`, which splits chunks into lines, you can process a file of any size one line at a time:
+
+<Node title="A big file, one line at a time">
+
+```js
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { createInterface } from "node:readline";
+
+console.log("file size:", ((await stat("logs/access.log")).size / 1e6).toFixed(1), "MB");
+
+const lines = createInterface({ input: createReadStream("logs/access.log"), crlfDelay: Infinity });
+const byStatus = {};
+let count = 0, slow = 0;
+
+for await (const line of lines) {
+  const [ip, time, method, path, status, ms] = line.split(" ");
+  byStatus[status] = (byStatus[status] ?? 0) + 1;
+  if (parseInt(ms) > 800) slow++;
+  count++;
+}
+
+console.log(count, "requests");
+console.log("by status:", byStatus);
+console.log("slower than 800 ms:", slow);
+```
+
+</Node>
+
+The program held only a chunk or two of the file at a time. The same loop works on a 40 GB file.
+
+## Transforms and pipeline
+
+To connect streams, use `pipeline` from `node:stream/promises`. It passes chunks from each stream to the next, handles backpressure, and, importantly, cleans up every stream and rejects if any of them fails. (The older `source.pipe(dest)` doesn't forward errors, so prefer `pipeline`.)
+
+A **Transform** gets each chunk in its `transform(chunk, encoding, callback)` method and passes on whatever it wants with `this.push(...)` or `callback(null, output)`. Stages in a pipeline can also simply be async generator functions, which is often the clearest way to write one:
+
+<Node title="A pipeline: CSV in, JSON lines out">
+
+```js
+import { createReadStream, createWriteStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { Transform, Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+// a Transform that splits text into lines, keeping a partial line until the next chunk
+class Lines extends Transform {
+  #rest = "";
+  constructor() { super({ readableObjectMode: true }); }
+  _transform(chunk, enc, done) {
+    const parts = (this.#rest + chunk.toString()).split("\n");
+    this.#rest = parts.pop();
+    for (const p of parts) if (p) this.push(p);
+    done();
+  }
+  _flush(done) { if (this.#rest) this.push(this.#rest); done(); }
+}
+
+// an async generator stage: rows in, JSON text out
+async function* toJson(rows) {
+  let header = null;
+  for await (const row of rows) {
+    const cells = row.split(",");
+    if (!header) { header = cells; continue; }
+    yield JSON.stringify(Object.fromEntries(header.map((h, i) => [h, cells[i]]))) + "\n";
+  }
+}
+
+await pipeline(createReadStream("data/users.csv"), new Lines(), toJson, createWriteStream("users.jsonl"));
+console.log(await readFile("users.jsonl", "utf8"));
+
+// Readable.from turns any iterable into a stream
+const numbers = Readable.from([1, 2, 3, 4, 5]);
+console.log(await numbers.filter((n) => n % 2).map((n) => n * 10).toArray());
+```
+
+</Node>
+
+## Backpressure
+
+What if data arrives faster than it can be written? A writable stream buffers it, and `write()` returns `false` once the buffer passes its `highWaterMark`. A well-behaved producer then waits for the **`drain`** event before writing more. `pipeline` and `for await` do this for you; when you call `write()` yourself, you must do it:
+
+<Node title="Waiting for drain">
+
+```js
+import { Writable } from "node:stream";
+import { once } from "node:events";
+
+const slowDisk = new Writable({
+  highWaterMark: 4,                     // a tiny buffer, to make the effect visible
+  objectMode: true,
+  write(chunk, enc, done) { setTimeout(done, 5); },   // each write takes 5 ms
+});
+
+let waits = 0;
+const start = performance.now();
+for (let i = 1; i <= 20; i++) {
+  if (!slowDisk.write(`record ${i}`)) {   // buffer full: wait until it drains
+    waits++;
+    await once(slowDisk, "drain");
+  }
+}
+slowDisk.end();
+await once(slowDisk, "finish");
+console.log(`20 records written, paused ${waits} times, buffer never held more than 4`);
+console.log("took about", Math.round((performance.now() - start) / 10) * 10, "ms");
+```
+
+</Node>
+
+Ignoring backpressure doesn't fail straight away: the buffer just grows until the process runs out of memory, typically in production under load.
+
+<Callout kind="note" title="Web streams">
+Browsers and `fetch` use a different stream API, **web streams** (`ReadableStream`, `WritableStream`, `TransformStream`, station G6). Node supports them too, and converts with `Readable.fromWeb()` and `Readable.toWeb()`. New cross-platform code often uses web streams; Node's own APIs mostly use the classic ones shown here.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `errorReport(file)`, which reads the log line by line (each line is `ip time method path status ms`) and returns an object mapping each path to how many 5xx responses it had, including only paths with at least one, sorted with the most errors first. Read it as a stream, not with `readFile`.">
+
+```js
+import { readFile } from "node:fs/promises";
+
+async function errorReport(file) {
+  const text = await readFile(file, "utf8");
+  return {};
+}
+```
+
+```js
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
+
+async function errorReport(file) {
+  const counts = {};
+  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+    const [, , , path, status] = line.split(" ");
+    if (status?.startsWith("5")) counts[path] = (counts[path] ?? 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]));
+}
+```
+
+```js
+const fsp = __node("node:fs/promises");
+await fsp.writeFile("tiny.log", "a t GET /x 500 1ms\nb t GET /y 200 1ms\nc t GET /y 503 2ms\nd t GET /y 502 9ms\n");
+const src = errorReport.toString();
+if (/readFile\(/.test(src)) return "please read the file as a stream";
+const big = await errorReport("logs/access.log");
+return [await errorReport("tiny.log"), Object.keys(big).length, Object.values(big).reduce((a, b) => a + b, 0)];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a Transform class `Redact` (in object mode for its output) that receives text chunks, splits them into lines (a line can be split across chunks), and pushes each line with every email address replaced by `[email]`. Use a regular expression like ``/[\w.+-]+@[\w-]+\.[\w.]+/g``.">
+
+```js
+import { Transform } from "node:stream";
+
+class Redact extends Transform {
+  _transform(chunk, enc, done) {
+    done(null, chunk.toString().replace("@", "[at]"));
+  }
+}
+```
+
+```js
+import { Transform } from "node:stream";
+
+class Redact extends Transform {
+  #rest = "";
+  constructor() { super({ readableObjectMode: true }); }
+  #clean(line) { return line.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]"); }
+  _transform(chunk, enc, done) {
+    const parts = (this.#rest + chunk.toString()).split("\n");
+    this.#rest = parts.pop();
+    for (const p of parts) this.push(this.#clean(p));
+    done();
+  }
+  _flush(done) {
+    if (this.#rest) this.push(this.#clean(this.#rest));
+    done();
+  }
+}
+```
+
+```js
+const { Readable } = __node("node:stream");
+const { pipeline } = __node("node:stream/promises");
+const out = [];
+await pipeline(
+  Readable.from(["mail ada@exam", "ple.com now\nno email here\nboth a.b@x.org and c+d@y.co", ".uk"]),
+  new Redact(),
+  async (lines) => { for await (const l of lines) out.push(l); },
+);
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `waitFor(emitter, event, ms)`, which returns a promise that resolves with the event's first argument the next time `event` fires, or rejects with an Error whose message is `Timed out waiting for EVENT` after `ms` milliseconds. Remove your listener (or clear your timer) whichever happens first.">
+
+```js
+function waitFor(emitter, event, ms) {
+  return new Promise((resolve) => emitter.on(event, resolve));
+}
+```
+
+```js
+function waitFor(emitter, event, ms) {
+  return new Promise((resolve, reject) => {
+    const onEvent = (value) => { clearTimeout(timer); resolve(value); };
+    const timer = setTimeout(() => {
+      emitter.off(event, onEvent);
+      reject(new Error(`Timed out waiting for ${event}`));
+    }, ms);
+    emitter.once(event, onEvent);
+  });
+}
+```
+
+```js
+const { EventEmitter } = __node("node:events");
+const e = new EventEmitter();
+setTimeout(() => e.emit("ready", 42), 10);
+const a = await waitFor(e, "ready", 200);
+const b = await waitFor(e, "never", 30).catch((err) => err.message);
+return [a, b, e.listenerCount("ready"), e.listenerCount("never")];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["When `emit` is called, when do the listeners run?", ["On the next tick", "Synchronously, in the order they were added", "In parallel", "After a short delay"], 1, "emit calls each listener before it returns."],
+  ["What happens if an emitter emits `error` with no error listener?", ["Nothing", "The error is thrown, which usually crashes the process", "It's logged and ignored", "It waits for a listener"], 1, "Always listen for error on streams and servers."],
+  ["Why stream a 4 GB file instead of `readFile`?", ["Streams are always faster", "Only a few chunks are in memory at once", "readFile can't read logs", "Streams compress the data"], 1, "Memory use stays small whatever the file size."],
+  ["What does `write()` returning `false` mean?", ["The write failed", "The buffer is full: wait for drain before writing more", "The stream ended", "The data was dropped"], 1, "That's backpressure."],
+  ["Why prefer `pipeline` over `.pipe()`?", ["It's shorter", "It forwards errors and cleans up every stream", "It runs in parallel", "pipe is removed from Node"], 1, "pipe leaves streams open when one fails."],
+]} />
+
+## Exercises
+
+### 1. A real log analyser
+Run the log analyser from this page on a real log on your computer (any web server log, or `journalctl > big.log` on Linux). Add the busiest hour, the slowest five requests and the share of errors, and measure memory with `process.memoryUsage().rss` before and after.
+
+### 2. Compress a file
+Use `pipeline` with `createGzip()` from `node:zlib` to compress a big file to `.gz`, then decompress it again and check the result matches with a hash (station N7 shows `createHash`).
+
+### 3. A progress bar
+Wrap a `createReadStream` in a Transform that counts bytes and prints a percentage to `process.stdout` (using `\r` to redraw the same line) while copying a large file.

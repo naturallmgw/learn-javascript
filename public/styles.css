@@ -237,6 +237,7 @@ kbd { font-size: .82em; padding: 1px 6px; border: 1px solid var(--line2); border
 .lab-t { font-weight: 800; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .lab-t::before { content: ''; width: 12px; height: 12px; border-radius: 50%; background: var(--lc, var(--x)); border: 3px solid var(--ink); }
 .lab-k { font-size: 12.5px; color: var(--mute); text-align: right; }
+.lab-run { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; color: var(--mute); padding: 6px 14px; border-bottom: 1px dashed var(--line, #ccc); background: var(--panel2); }
 .ed { position: relative; background: var(--ed-bg); }
 .ed pre.ed-hl, .ed textarea { margin: 0; padding: 14px 16px; font: 400 14px/1.6 'JetBrains Mono', ui-monospace, monospace; tab-size: 2; white-space: pre; overflow: auto; border: 0; letter-spacing: 0; }
 .ed pre.ed-hl { position: absolute; inset: 0; color: var(--code-ink); pointer-events: none; overflow: hidden; }

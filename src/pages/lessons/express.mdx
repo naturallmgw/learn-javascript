@@ -1,0 +1,378 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Express"
+track: n
+module: n5
+meta: "about 60 minutes · setting up Express · routes and route parameters · req and res helpers · middleware and its order · express.json · static files · routers · error-handling middleware · designing a REST API · validating input · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Express is the most widely used web framework for Node. It's small: a router and a chain of functions called middleware, but those two ideas remove almost all the repetition from the server you wrote by hand in the last station. You'll learn how Express works inside, then design and build a REST API for a book list."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n5-middleware" wide caption="In Express every request passes through a chain of middleware functions, in the order you added them. Each one can answer, or call next() to pass the request on. Calling next(err) skips ahead to the error handler." />
+
+## Hello, Express
+
+On your computer, make a folder, run `npm init -y` and `npm install express`, and save this as `server.js`:
+
+```js
+import express from "express";
+
+const app = express();
+app.use(express.json());                       // parse JSON request bodies into req.body
+app.use(express.static("public"));             // serve files from ./public
+
+app.get("/", (req, res) => res.send("<h1>Hello</h1>"));
+app.get("/books/:id", (req, res) => res.json({ id: req.params.id }));
+
+app.listen(3000, () => console.log("http://localhost:3000"));
+```
+
+Compare it with station N4: no URL parsing, no `if` chains, no `JSON.stringify` or Content-Type headers, no body collecting. Express does all of that.
+
+<Callout kind="note" title="Express in these labs">
+The labs here can't download npm packages, so they import a 90-line Express look-alike from `./lib/mini-express.js` in the lab's sample files. It follows Express 5 for everything used on this page, so the code is the same as real Express: on your computer, change the import to `import express from "express";`. You'll also see how it works inside, which is the best way to understand Express.
+</Callout>
+
+## Routes
+
+A route is a method, a path pattern and a handler: `app.get(path, handler)`, `app.post`, `app.put`, `app.patch`, `app.delete`. Patterns can contain **route parameters**: `/users/:userId/books/:bookId` matches `/users/7/books/42` and gives you `req.params.userId` and `req.params.bookId` (always strings). The query string is parsed into `req.query`.
+
+On the response side, `res.status(code)` sets the status and returns `res` so you can chain, `res.json(data)` sends JSON, and `res.send(text)` sends HTML or text.
+
+<Node title="Routes and helpers">
+
+```js
+import express from "./lib/mini-express.js";   // import express from "express" on your computer
+
+const app = express();
+app.get("/", (req, res) => res.send("<h1>Book list</h1>"));
+app.get("/search", (req, res) => res.json({ youSearchedFor: req.query.q ?? null, page: Number(req.query.page ?? 1) }));
+app.get("/users/:userId/books/:bookId", (req, res) => res.json(req.params));
+app.delete("/books/:id", (req, res) => res.status(204).send());
+
+const server = app.listen(3000);
+const show = async (path, method = "GET") => {
+  const r = await fetch("http://localhost:3000" + path, { method });
+  console.log(method, path, "→", r.status, await r.text());
+};
+await show("/");
+await show("/search?q=node&page=2");
+await show("/users/7/books/42");
+await show("/books/3", "DELETE");
+await show("/nothing-here");
+server.close();
+```
+
+</Node>
+
+## Middleware
+
+A **middleware** is any function `(req, res, next)`. Express keeps a list of them (and of your routes, which are middleware too) and runs them in the order you added them. Each one can:
+
+- change `req` or `res` (add `req.user`, set a header),
+- end the request by sending a response,
+- or call `next()` to pass control to the next one. Forgetting both leaves the request hanging until it times out.
+
+`app.use(fn)` runs `fn` for every request; `app.use("/admin", fn)` only for paths under `/admin`. Order matters: a logger must come first, `express.json()` must come before routes that read `req.body`, and the 404 and error handlers go last.
+
+Here's the whole idea in a few lines, without Express:
+
+<Node title="How a middleware chain works">
+
+```js
+function runChain(middleware, req) {
+  const res = { log: [], send(x) { this.sent = x; } };
+  let i = 0;
+  const next = (err) => {
+    const fn = middleware[i++];
+    if (!fn) return;
+    const isErrorHandler = fn.length === 4;
+    if (err ? isErrorHandler : !isErrorHandler) {
+      try { err ? fn(err, req, res, next) : fn(req, res, next); } catch (e) { next(e); }
+    } else next(err);                                  // skip to the next matching kind
+  };
+  next();
+  return res;
+}
+
+const chain = [
+  (req, res, next) => { res.log.push("logger"); next(); },
+  (req, res, next) => { res.log.push("auth"); if (!req.user) throw new Error("not signed in"); next(); },
+  (req, res, next) => { res.log.push("route"); res.send(`hello ${req.user}`); },
+  (err, req, res, next) => { res.log.push("error handler"); res.send(`error: ${err.message}`); },
+];
+
+console.log(runChain(chain, { user: "Ada" }));
+console.log(runChain(chain, {}));
+```
+
+</Node>
+
+That's genuinely how Express works, and the error rule too: an error (thrown, or passed to `next(err)`) skips every normal middleware and goes to the next **error-handling middleware**, which Express recognises by its four parameters `(err, req, res, next)`. In Express 5, a rejected promise from an `async` handler counts as an error too.
+
+## Routers
+
+As an app grows, group related routes in a `Router` and mount it at a prefix: `app.use("/api/books", booksRouter)`. Inside the router, paths are relative to the mount point. In a real project each router lives in its own file (`routes/books.js`), which keeps `server.js` short.
+
+## Designing a REST API
+
+A **REST** API names things with nouns in the path and uses the HTTP method for the action. For a collection of books:
+
+| Method and path | Meaning | Success status |
+| --- | --- | --- |
+| `GET /api/books` | list books (filters in the query string) | 200 |
+| `GET /api/books/:id` | one book | 200, or 404 |
+| `POST /api/books` | create a book from the JSON body | 201, with the new book |
+| `PATCH /api/books/:id` | change some fields | 200, or 404 |
+| `DELETE /api/books/:id` | remove a book | 204, or 404 |
+
+Bad input gets `400` (unreadable) or `422` (readable but invalid), with a JSON body saying what's wrong. Be consistent: every error in one shape, such as `{ "error": "..." }`.
+
+<Node title="Build: a REST API for a book list">
+
+```js
+import express from "./lib/mini-express.js";
+import { readFile } from "node:fs/promises";
+
+const books = JSON.parse(await readFile("data/books.json", "utf8"));
+let nextId = Math.max(...books.map((b) => b.id)) + 1;
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+function validateBook(body, { partial = false } = {}) {
+  const errors = [];
+  if (!partial || "title" in body) if (typeof body.title !== "string" || !body.title.trim()) errors.push("title must be a non-empty string");
+  if (!partial || "author" in body) if (typeof body.author !== "string" || !body.author.trim()) errors.push("author must be a non-empty string");
+  if ("year" in body && !Number.isInteger(body.year)) errors.push("year must be a whole number");
+  if (errors.length) throw new HttpError(422, errors.join("; "));
+  return { title: body.title?.trim(), author: body.author?.trim(), year: body.year };
+}
+const findBook = (id) => books.find((b) => b.id === Number(id)) ?? (() => { throw new HttpError(404, "Book not found"); })();
+
+const router = express.Router();
+router.get("/", (req, res) => {
+  const { author, sort } = req.query;
+  let list = author ? books.filter((b) => b.author.toLowerCase().includes(author.toLowerCase())) : books;
+  if (sort === "year") list = list.toSorted((a, b) => a.year - b.year);
+  res.json(list);
+});
+router.get("/:id", (req, res) => res.json(findBook(req.params.id)));
+router.post("/", (req, res) => {
+  const book = { id: nextId++, ...validateBook(req.body) };
+  books.push(book);
+  res.status(201).json(book);
+});
+router.patch("/:id", (req, res) => {
+  const book = findBook(req.params.id);
+  const changes = Object.fromEntries(Object.entries(validateBook(req.body, { partial: true })).filter(([, v]) => v !== undefined));
+  res.json(Object.assign(book, changes));
+});
+router.delete("/:id", (req, res) => {
+  books.splice(books.indexOf(findBook(req.params.id)), 1);
+  res.status(204).send();
+});
+
+const app = express();
+app.use((req, res, next) => { const t = performance.now(); res.on("finish", () => console.log(`  ${req.method} ${req.originalUrl} ${res.statusCode} ${Math.round(performance.now() - t)}ms`)); next(); });
+app.use(express.json());
+app.use("/api/books", router);
+app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} ${req.path}` }));
+app.use((err, req, res, next) => {
+  if (!err.status) console.error(err);
+  res.status(err.status ?? 500).json({ error: err.status ? err.message : "Internal server error" });
+});
+
+const server = app.listen(3000);
+const api = async (method, path, body) => {
+  const r = await fetch("http://localhost:3000/api/books" + path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const text = await r.text();
+  console.log(method, path, r.status, text.length > 90 ? text.slice(0, 90) + "…" : text);
+};
+await api("GET", "?author=simpson");
+await api("POST", "", { title: "Learning Node", author: "You", year: 2026 });
+await api("POST", "", { title: "", year: "soon" });
+await api("PATCH", "/5", { year: 2027 });
+await api("DELETE", "/2");
+await api("GET", "/2");
+server.close();
+```
+
+</Node>
+
+## Validating input with a schema
+
+Hand-written checks like `validateBook` grow tedious. Most projects use a schema library such as **Zod**: you describe the shape once and call `schema.parse(req.body)`, which returns typed, clean data or throws a detailed error you turn into a 422. Validate everything from outside: bodies, `req.params`, `req.query` and headers.
+
+```js
+import { z } from "zod";
+const Book = z.object({ title: z.string().trim().min(1), author: z.string().trim().min(1), year: z.number().int().optional() });
+router.post("/", (req, res) => {
+  const result = Book.safeParse(req.body);
+  if (!result.success) return res.status(422).json({ error: result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) });
+  // result.data is clean and typed
+});
+```
+
+## Challenges
+
+<NodeCh ask="Add a middleware `requireJson` to this app: for `POST`, `PUT` and `PATCH` requests whose `Content-Type` header doesn't start with `application/json`, it answers `415` with `&#123; &quot;error&quot;: &quot;Send JSON&quot; &#125;`; everything else passes through. Register it before the routes." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const app = express();
+```
+
+```js
+function requireJson(req, res, next) {
+  next();
+}
+app.use(express.json());
+app.post("/echo", (req, res) => res.json(req.body));
+app.get("/ping", (req, res) => res.send("pong"));
+const server = app.listen(3000);
+```
+
+```js
+function requireJson(req, res, next) {
+  if (["POST", "PUT", "PATCH"].includes(req.method) && !(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return res.status(415).json({ error: "Send JSON" });
+  }
+  next();
+}
+app.use(requireJson);
+app.use(express.json());
+app.post("/echo", (req, res) => res.json(req.body));
+app.get("/ping", (req, res) => res.send("pong"));
+const server = app.listen(3000);
+```
+
+```js
+const go = async (method, path, type, body) => { const r = await fetch("http://localhost:3000" + path, { method, headers: type ? { "Content-Type": type } : {}, body }); return r.status + " " + (await r.text()); };
+const out = [
+  await go("POST", "/echo", "application/json", '{"a":1}'),
+  await go("POST", "/echo", "text/plain", "a=1"),
+  await go("POST", "/echo", undefined, "x"),
+  await go("GET", "/ping"),
+];
+server.close();
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Make the async route safe: if `loadUser` rejects with an error whose `status` is 404, the client gets `404` and `&#123; &quot;error&quot;: &quot;No such user&quot; &#125;`; any other error gives `500` and `&#123; &quot;error&quot;: &quot;Internal server error&quot; &#125;` (never the real message). Do it with one error-handling middleware at the end." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const users = { 1: "Ada", 2: "Grace" };
+async function loadUser(id) {
+  await new Promise((r) => setTimeout(r, 5));
+  if (id === "boom") throw new Error("database password is hunter2");
+  if (!users[id]) throw Object.assign(new Error("No such user"), { status: 404 });
+  return { id, name: users[id] };
+}
+const app = express();
+```
+
+```js
+app.get("/users/:id", async (req, res) => {
+  res.json(await loadUser(req.params.id));
+});
+const server = app.listen(3000);
+```
+
+```js
+app.get("/users/:id", async (req, res) => {
+  res.json(await loadUser(req.params.id));
+});
+app.use((err, req, res, next) => {
+  const status = err.status ?? 500;
+  res.status(status).json({ error: status === 500 ? "Internal server error" : err.message });
+});
+const server = app.listen(3000);
+```
+
+```js
+const get = async (p) => { const r = await fetch("http://localhost:3000" + p); return r.status + " " + (await r.text()); };
+const out = [await get("/users/1"), await get("/users/9"), await get("/users/boom")];
+server.close();
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write a small middleware factory `rateLimit(&#123; max, windowMs &#125;)` that allows each client (use `req.socket.remoteAddress`, or the `X-Client` header when present, so the check can pretend to be different clients) at most `max` requests per `windowMs`, and answers `429` with `&#123; &quot;error&quot;: &quot;Too many requests&quot; &#125;` and a `Retry-After` header (whole seconds left) beyond that." parts="setup start sol check">
+
+```js
+import express from "./lib/mini-express.js";
+const app = express();
+```
+
+```js
+function rateLimit({ max, windowMs }) {
+  return (req, res, next) => next();
+}
+app.use(rateLimit({ max: 3, windowMs: 60_000 }));
+app.get("/", (req, res) => res.send("ok"));
+const server = app.listen(3000);
+```
+
+```js
+function rateLimit({ max, windowMs }) {
+  const hits = new Map();                         // client -> { count, start }
+  return (req, res, next) => {
+    const key = req.headers["x-client"] ?? req.socket.remoteAddress;
+    const now = Date.now();
+    let entry = hits.get(key);
+    if (!entry || now - entry.start >= windowMs) hits.set(key, (entry = { count: 0, start: now }));
+    entry.count++;
+    if (entry.count > max) {
+      res.setHeader("Retry-After", String(Math.ceil((entry.start + windowMs - now) / 1000)));
+      return res.status(429).json({ error: "Too many requests" });
+    }
+    next();
+  };
+}
+app.use(rateLimit({ max: 3, windowMs: 60_000 }));
+app.get("/", (req, res) => res.send("ok"));
+const server = app.listen(3000);
+```
+
+```js
+const hit = async (client) => { const r = await fetch("http://localhost:3000/", { headers: { "X-Client": client } }); return r.status + (r.headers.get("retry-after") ? " retry " + r.headers.get("retry-after") : ""); };
+const out = [];
+for (let i = 0; i < 5; i++) out.push(await hit("a"));
+out.push(await hit("b"));
+server.close();
+return out;
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does a middleware function do to pass the request on?", ["return true", "Call next()", "Call res.end()", "Throw"], 1, "Without next() or a response, the request hangs."],
+  ["How does Express recognise error-handling middleware?", ["Its name ends in Error", "It has four parameters (err, req, res, next)", "It's added with app.error", "It's added first"], 1, "The parameter count marks it."],
+  ["Why must `express.json()` come before your routes?", ["It doesn't matter", "Middleware runs in order, so req.body must be parsed before routes read it", "It must come last", "Routes run first anyway"], 1, "Order of app.use is the order of execution."],
+  ["Which request creates a new book in a REST API?", ["GET /api/books/new", "POST /api/books", "PUT /api/create-book", "GET /api/books?create=1"], 1, "POST to the collection, answering 201."],
+  ["What should a client get for a body that is valid JSON but breaks the rules?", ["200", "404", "422 with a message saying what's wrong", "500"], 2, "400 for unreadable, 422 for invalid."],
+]} />
+
+## Exercises
+
+### 1. The book API with real Express
+Build the station's book API on your computer with real Express, one router file per resource (`routes/books.js`, `routes/authors.js`), and test every route with `curl` or a tool such as Bruno or Thunder Client.
+
+### 2. Validation with Zod
+Install Zod and replace `validateBook` with a schema. Validate `req.params.id` and `req.query.sort` too, and make every validation error come back in the same JSON shape.
+
+### 3. Middleware of your own
+Write and test three middleware functions: a request id (`X-Request-Id` on every response), a timer that logs slow requests (over 200 ms), and a `cors` middleware that only allows origins from a list in an environment variable.

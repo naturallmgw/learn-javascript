@@ -7,9 +7,9 @@ import { RUNTIME } from './runtime.js';
 
 const url = URL.createObjectURL(new Blob([RUNTIME], { type: 'text/javascript' }));
 
-export function runJs(code, { check, sloppy, limit = 8000, onOut } = {}) {
+export function runJs(code, { check, sloppy, limit = 8000, onOut, node, workerUrl = url } = {}) {
   return new Promise((resolve) => {
-    const w = new Worker(url);
+    const w = new Worker(workerUrl);
     const out = [];
     const timer = setTimeout(() => {
       w.terminate();
@@ -23,7 +23,7 @@ export function runJs(code, { check, sloppy, limit = 8000, onOut } = {}) {
       clearTimeout(timer); w.terminate(); resolve({ ...d, out });
     };
     w.onerror = (e) => { e.preventDefault(); clearTimeout(timer); w.terminate(); const s = 'SyntaxError: ' + (e.message || 'the code could not be read').replace(/^Uncaught (SyntaxError: )?/, ''); out.push({ k: 'error', s }); onOut && onOut({ k: 'error', s }); resolve({ out, err: s }); };
-    w.postMessage({ code, check, sloppy });
+    w.postMessage({ code, check, sloppy, node });
   });
 }
 

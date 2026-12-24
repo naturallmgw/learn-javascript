@@ -1,0 +1,327 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Files and paths"
+track: n
+module: n2
+meta: "about 55 minutes · fs/promises · reading and writing text and JSON · appending · listing folders · making and removing folders · file information with stat · path and URL helpers · finding files next to your script · Buffers · handling file errors · watching files · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Reading and writing files is the first thing most Node programs do: configuration, data, logs, reports, uploads. This station covers Node's file system API from reading one file to organising whole folders, how to build paths that work on every operating system, and how to deal with the errors that file code always meets. You'll build a tool that tidies a messy downloads folder."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n2-paths" wide caption="A path names a file. A relative path such as data/books.json is resolved against the folder the program runs in; the path module joins, splits and resolves paths so that your code works on every operating system." />
+
+## Three flavours of the file API
+
+Node's `fs` module comes in three styles that do the same jobs:
+
+- **Promises**, from `node:fs/promises`: `await readFile(...)`. Use this one by default.
+- **Callbacks**, from `node:fs`: `readFile(path, (err, data) => ...)`, the original style you'll see in older code.
+- **Synchronous**, also from `node:fs`: `readFileSync(path)`. It blocks the whole program until the disk answers, which is fine in a short script or at start-up but bad in a server, where every other request would wait.
+
+## Reading and writing files
+
+`readFile` gives you the contents. Pass an encoding such as `"utf8"` to get a string; without one you get a **Buffer**, Node's type for raw bytes (a `Uint8Array` with extra methods). `writeFile` replaces a file's contents, creating the file if needed, and `appendFile` adds to the end.
+
+<Node title="Reading and writing text and JSON">
+
+```js
+import { readFile, writeFile, appendFile } from "node:fs/promises";
+
+const notes = await readFile("notes.txt", "utf8");
+console.log(notes.split("\n").filter(Boolean));
+
+const books = JSON.parse(await readFile("data/books.json", "utf8"));
+console.log(books.map((b) => `${b.title} (${b.year})`));
+
+books.push({ id: 5, title: "Learning Node", author: "You", year: 2026, pages: 120 });
+await writeFile("data/books.json", JSON.stringify(books, null, 2) + "\n");
+await appendFile("notes.txt", "Add a fifth book\n");
+
+const again = JSON.parse(await readFile("data/books.json", "utf8"));
+console.log(again.length, "books now;", (await readFile("notes.txt", "utf8")).trim().split("\n").at(-1));
+
+const bytes = await readFile("notes.txt");          // no encoding: a Buffer
+console.log(bytes.length, "bytes, first one is", bytes[0], "which is", JSON.stringify(String.fromCharCode(bytes[0])));
+```
+
+</Node>
+
+`JSON.stringify(data, null, 2)` writes indented JSON that people can read and that version control can show changes in. Writing a file while another program reads it can leave it half-written; for important files, write to a temporary file and `rename` it over the old one, which is atomic.
+
+## Working with folders
+
+<Node title="Listing, making and removing folders">
+
+```js
+import { readdir, mkdir, stat, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const entries = await readdir(".", { withFileTypes: true });
+entries.sort((a, b) => a.name.localeCompare(b.name));   // the order on disk varies
+for (const e of entries) console.log(e.isDirectory() ? "📁" : "📄", e.name);
+
+await mkdir("reports/2026/january", { recursive: true });   // makes every missing folder
+await writeFile("reports/2026/january/summary.txt", "All good\n");
+console.log((await readdir("reports", { recursive: true })).sort());
+
+const info = await stat("data/books.json");
+console.log(info.isFile(), info.size, "bytes, changed", info.mtime.toISOString().slice(0, 10));
+
+await rm("reports", { recursive: true, force: true });       // like rm -rf: careful!
+console.log((await readdir(".")).includes("reports"));
+console.log(path.join("downloads", "cat.png"), path.extname("cat.png"));
+```
+
+</Node>
+
+`rm` with `recursive: true` deletes a folder and everything in it without asking, and nothing goes to a recycle bin. Build such paths carefully, never from user input you haven't checked.
+
+## Paths that work everywhere
+
+Windows separates folders with `\`, macOS and Linux with `/`. Don't glue paths together with `+`; use the `path` module, which uses the right separator and tidies `..` and `.`:
+
+| Function | Example | Result |
+| --- | --- | --- |
+| `path.join(...)` | `join("data", "..", "logs", "a.log")` | `logs/a.log` |
+| `path.resolve(...)` | `resolve("data/books.json")` | an absolute path from the current folder |
+| `path.dirname(p)` | `dirname("/app/data/books.json")` | `/app/data` |
+| `path.basename(p, ext?)` | `basename("/app/report.pdf", ".pdf")` | `report` |
+| `path.extname(p)` | `extname("archive.tar.gz")` | `.gz` |
+| `path.parse(p)` | `parse("/app/a.txt")` | `{ root, dir, base, ext, name }` |
+| `path.relative(a, b)` | `relative("/app/data", "/app/logs")` | `../logs` |
+
+Relative paths are resolved against `process.cwd()`, the folder you started Node in, not the folder your script is in. To find a file that sits next to your script whatever folder you run it from, start from `import.meta.dirname` (or `__dirname` in CommonJS):
+
+```js
+const configPath = path.join(import.meta.dirname, "config.json");
+```
+
+In ES modules you'll also see `fileURLToPath(import.meta.url)` from `node:url`, the older way to get the same path.
+
+## When files go wrong
+
+File operations fail for ordinary reasons: the file isn't there, a folder is in the way, you don't have permission, the disk is full. Node's errors carry a **code** you can test: `ENOENT` (no such file), `EEXIST` (already exists), `EISDIR`, `ENOTDIR`, `EACCES` (permission denied), `ENOSPC` (disk full).
+
+<Node title="Handling file errors">
+
+```js
+import { readFile, mkdir } from "node:fs/promises";
+
+async function readJson(file, fallback) {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") return fallback;            // missing: use the default
+    if (err instanceof SyntaxError) throw new Error(`${file} is not valid JSON: ${err.message}`, { cause: err });
+    throw err;                                             // anything else is a real problem
+  }
+}
+
+console.log(await readJson("settings.json", { theme: "light" }));
+console.log((await readJson("data/books.json", [])).length);
+
+try { await readFile("data"); } catch (e) { console.log(e.code, "·", e.message); }
+try { await mkdir("data"); } catch (e) { console.log(e.code, "·", e.message); }
+try { await readJson("notes.txt"); } catch (e) { console.log(e.message.split(":")[0]); }
+```
+
+</Node>
+
+Avoid checking whether a file exists before opening it (`existsSync` then `readFile`): the file can vanish in between. Just try the operation and handle `ENOENT`.
+
+<Callout kind="tip" title="Watching for changes">
+`fs.watch(path)` and `for await (const event of watch(folder))` from `node:fs/promises` tell you when files change, which is how `node --watch` and development servers reload. Events can arrive twice or in bursts, so wait a moment (debounce, station G7) before acting on them.
+</Callout>
+
+## Build: tidy a downloads folder
+
+Here's the station's build: sort every file in `downloads/` into a folder named after its kind, using `rename` to move files.
+
+<Node title="Sort a folder of files by type">
+
+```js
+import { readdir, mkdir, rename } from "node:fs/promises";
+import path from "node:path";
+
+const KINDS = {
+  images: [".jpg", ".jpeg", ".png", ".gif", ".webp"],
+  documents: [".pdf", ".docx", ".xlsx", ".txt", ".md"],
+  audio: [".mp3", ".wav"],
+  video: [".mp4", ".mov"],
+};
+const kindOf = (file) =>
+  Object.keys(KINDS).find((k) => KINDS[k].includes(path.extname(file).toLowerCase())) ?? "other";
+
+async function tidy(folder) {
+  const moved = {};
+  const entries = await readdir(folder, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const kind = kindOf(entry.name);
+    await mkdir(path.join(folder, kind), { recursive: true });
+    await rename(path.join(folder, entry.name), path.join(folder, kind, entry.name));
+    (moved[kind] ??= []).push(entry.name);
+  }
+  return moved;
+}
+
+console.log(await tidy("downloads"));
+console.log((await readdir("downloads", { recursive: true })).sort());
+```
+
+</Node>
+
+## Challenges
+
+<NodeCh ask="Write `wordStats(file)`: read the text file, and return `{ lines, words, longest }`, where `lines` counts non-empty lines, `words` counts words separated by whitespace and `longest` is the longest word (the first one if there's a tie). Then write the result as JSON to `stats.json`.">
+
+```js
+import { readFile, writeFile } from "node:fs/promises";
+
+async function wordStats(file) {
+  const text = readFile(file);
+  return { lines: text.length };
+}
+```
+
+```js
+import { readFile, writeFile } from "node:fs/promises";
+
+async function wordStats(file) {
+  const text = await readFile(file, "utf8");
+  const words = text.split(/\s+/).filter(Boolean);
+  return {
+    lines: text.split("\n").filter((l) => l.trim()).length,
+    words: words.length,
+    longest: words.reduce((a, w) => (w.length > a.length ? w : a), ""),
+  };
+}
+await writeFile("stats.json", JSON.stringify(await wordStats("notes.txt")));
+```
+
+```js
+const fsp = __node("node:fs/promises");
+const saved = await fsp.readFile("stats.json", "utf8").catch(() => "missing");
+return [await wordStats("notes.txt"), await wordStats("data/users.csv"), saved];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `addBook(file, book)`: read the JSON array of books (or start with an empty array if the file doesn't exist), give the new book an `id` one higher than the largest existing id (1 for the first), add it, write the file back with 2-space indentation, and return the new book.">
+
+```js
+import { readFile, writeFile } from "node:fs/promises";
+
+async function addBook(file, book) {
+  const books = JSON.parse(await readFile(file, "utf8"));
+  books.push(book);
+  await writeFile(file, JSON.stringify(books));
+  return book;
+}
+```
+
+```js
+import { readFile, writeFile } from "node:fs/promises";
+
+async function addBook(file, book) {
+  let books = [];
+  try {
+    books = JSON.parse(await readFile(file, "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  const added = { id: Math.max(0, ...books.map((b) => b.id)) + 1, ...book };
+  books.push(added);
+  await writeFile(file, JSON.stringify(books, null, 2) + "\n");
+  return added;
+}
+```
+
+```js
+const fsp = __node("node:fs/promises");
+const a = await addBook("data/books.json", { title: "Clean Code" });
+const b = await addBook("wishlist.json", { title: "SICP" });
+const c = await addBook("wishlist.json", { title: "HtDP" });
+const list = JSON.parse(await fsp.readFile("wishlist.json", "utf8"));
+const raw = await fsp.readFile("wishlist.json", "utf8");
+return [a, b, c, list.length, raw.startsWith("[\n  {")];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `folderSize(dir)`, which returns the total size in bytes of every file inside a folder, including files in folders inside it, and `biggest(dir)`, which returns the path (relative to `dir`) of the largest file. Use `readdir` with `withFileTypes` and `stat`.">
+
+```js
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
+
+async function folderSize(dir) {
+  let total = 0;
+  for (const name of await readdir(dir)) total += (await stat(path.join(dir, name))).size;
+  return total;
+}
+async function biggest(dir) {
+  return "";
+}
+```
+
+```js
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
+
+async function files(dir, rel = "") {
+  const out = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...(await files(full, path.join(rel, e.name))));
+    else out.push({ rel: path.join(rel, e.name), size: (await stat(full)).size });
+  }
+  return out;
+}
+async function folderSize(dir) {
+  return (await files(dir)).reduce((sum, f) => sum + f.size, 0);
+}
+async function biggest(dir) {
+  const list = await files(dir);
+  return list.reduce((a, f) => (f.size > a.size ? f : a), list[0])?.rel;
+}
+```
+
+```js
+const fsp = __node("node:fs/promises");
+await fsp.mkdir("x/y/z", { recursive: true });
+await fsp.writeFile("x/a.txt", "12345");
+await fsp.writeFile("x/y/b.txt", "1234567890");
+await fsp.writeFile("x/y/z/c.txt", "123");
+return [await folderSize("x"), await biggest("x"), await folderSize("public"), await biggest("public")];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does `readFile(\"a.txt\")` return without an encoding?", ["A string", "A Buffer of raw bytes", "An array of lines", "undefined"], 1, "Pass \"utf8\" to get a string."],
+  ["Why avoid `readFileSync` in a web server?", ["It's deprecated", "It blocks the whole program, so every other request waits", "It can't read JSON", "It's slower to type"], 1, "Synchronous calls stop the event loop."],
+  ["What error code means a file doesn't exist?", ["EEXIST", "ENOENT", "EACCES", "EISDIR"], 1, "Error NO ENTry."],
+  ["What are relative paths resolved against?", ["The script's folder", "process.cwd(), the folder Node was started in", "The home folder", "The root folder"], 1, "Use import.meta.dirname for files next to your script."],
+  ["Why use `path.join` instead of `dir + \"/\" + file`?", ["It's faster", "It uses the right separator and tidies .. and doubled slashes", "It checks the file exists", "It reads the file"], 1, "Paths built by hand break on other systems."],
+]} />
+
+## Exercises
+
+### 1. A real downloads tidier
+Run the tidy build on a copy of your real downloads folder. Add a `--dry-run` option that only prints what it would move, handle two files with the same name in different folders, and put files older than a year into an `old/` folder using `stat`.
+
+### 2. A CSV to JSON converter
+Write a script that reads `users.csv` (first line is the header), turns each row into an object, and writes `users.json`. Make it handle quoted fields containing commas, such as `"Doe, Jane"`.
+
+### 3. A notes app
+Make a small command-line notes app that keeps notes in `notes.json` next to the script: `node notes.js add "text"`, `node notes.js list` and `node notes.js remove 2`. It should work from any folder and survive a missing or damaged file.

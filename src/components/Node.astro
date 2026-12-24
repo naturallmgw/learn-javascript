@@ -1,0 +1,9 @@
+---
+// A Node.js lab. Write the starting code as a ```js block inside it. It runs in the site's small
+// Node imitation (src/scripts/nodeenv.js), with Node's built-in modules and sample files in /app.
+// argv="--name Ada" adds command-line arguments, stdin="line one\nline two" is what the program
+// reads as typed input, env="PORT=8080 DEBUG=1" adds environment variables, auto="no" waits for Run.
+// expect="error" tells tools/check.mjs the error is on purpose; noreal skips tools/check-node.mjs.
+const { title = 'Try it', auto, argv, stdin, env } = Astro.props;
+---
+<div class="node-lab lab" data-title={title} data-auto={auto} data-argv={argv} data-stdin={stdin} data-env={env}><slot /></div>

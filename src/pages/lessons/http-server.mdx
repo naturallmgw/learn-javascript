@@ -1,0 +1,344 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "An HTTP server from scratch"
+track: n
+module: n4
+meta: "about 60 minutes · how HTTP works · the http module · requests and responses · status codes and headers · routing by hand · query strings and route parameters · reading a request body · JSON APIs · serving static files safely · 4 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Every web app, from a blog to a bank, comes down to a program that receives HTTP requests and sends back responses. Before reaching for a framework, it's worth building one with nothing but Node's http module, so you know exactly what frameworks do for you. By the end of this station your server has routes, a JSON API, request bodies and static files."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n4-http" wide caption="An HTTP request carries a method, a path, headers and sometimes a body. Your handler function reads it and answers with a status code, headers and a body." />
+
+## HTTP in one minute
+
+HTTP is a text protocol: the client (a browser, `fetch`, `curl`, a phone app) sends a **request**, the server sends back a **response**, and that's the whole exchange.
+
+- The **method** says what the client wants: `GET` reads, `POST` creates, `PUT` and `PATCH` update, `DELETE` removes.
+- The **path** (`/books/2?format=short`) names the thing, with an optional **query string** after `?`.
+- **Headers** carry extra information as `Name: value` lines: `Content-Type`, `Authorization`, `Cookie`, `Accept`.
+- The **status code** says how it went: `2xx` success (200 OK, 201 Created, 204 No Content), `3xx` redirects, `4xx` the client's mistake (400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found), `5xx` the server's (500 Internal Server Error).
+
+## Your first server
+
+`http.createServer(handler)` makes a server; `listen(port)` opens it. Node calls your handler with two objects for every request: `req` (an IncomingMessage, a readable stream with `method`, `url` and `headers`) and `res` (a ServerResponse, a writable stream you answer through).
+
+<Node title="A server, and a request to it">
+
+```js
+import http from "node:http";
+
+const server = http.createServer((req, res) => {
+  console.log("server got:", req.method, req.url, "from", req.headers["user-agent"]);
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.end(`Hello! You asked for ${req.url}\n`);
+});
+
+server.listen(3000, () => console.log("listening on http://localhost:3000"));
+await new Promise((r) => server.once("listening", r));
+
+// In real life you'd open the address in a browser or use curl. Here we ask with fetch:
+const res = await fetch("http://localhost:3000/hello?name=Ada");
+console.log("client got:", res.status, res.statusText, res.headers.get("content-type"));
+console.log(await res.text());
+
+server.close();     // stop the server so the program can end
+```
+
+</Node>
+
+On your computer, run a server like this with `node server.js` and open `http://localhost:3000` in your browser; it keeps running until you press Ctrl+C. Every time you change the code you restart it, or use `node --watch server.js`.
+
+## Routing by hand
+
+A server usually does different things for different methods and paths. Parse `req.url` with the `URL` class (it needs a base, since `req.url` is only the path), then branch:
+
+<Node title="Routes, query strings and JSON">
+
+```js
+import http from "node:http";
+
+const books = [
+  { id: 1, title: "Eloquent JavaScript", year: 2024 },
+  { id: 2, title: "Node.js Design Patterns", year: 2020 },
+  { id: 3, title: "You Don't Know JS Yet", year: 2020 },
+];
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+  res.end(body);
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const match = url.pathname.match(/^\/books\/(\d+)$/);      // a route parameter
+
+  if (req.method === "GET" && url.pathname === "/books") {
+    const year = url.searchParams.get("year");
+    return sendJson(res, 200, year ? books.filter((b) => b.year === Number(year)) : books);
+  }
+  if (req.method === "GET" && match) {
+    const book = books.find((b) => b.id === Number(match[1]));
+    return book ? sendJson(res, 200, book) : sendJson(res, 404, { error: "No such book" });
+  }
+  sendJson(res, 404, { error: `Cannot ${req.method} ${url.pathname}` });
+});
+server.listen(3000);
+
+for (const path of ["/books?year=2020", "/books/1", "/books/99", "/authors"]) {
+  const r = await fetch("http://localhost:3000" + path);
+  console.log(r.status, path, JSON.stringify(await r.json()));
+}
+server.close();
+```
+
+</Node>
+
+That `if` chain is exactly what a framework's router replaces in the next station.
+
+## Reading the request body
+
+For `POST` and `PUT`, the data arrives in the request body. `req` is a readable stream, so collect its chunks (with `for await`), then parse. Always limit the size: otherwise anyone can send you a gigabyte and fill your memory. And never trust the content: check it before using it.
+
+<Node title="A POST route with a JSON body">
+
+```js
+import http from "node:http";
+
+async function readJsonBody(req, limit = 10_000) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error("Body too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("Body must be valid JSON"), { status: 400 });
+  }
+}
+
+const notes = [];
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === "POST" && req.url === "/notes") {
+      const data = await readJsonBody(req);
+      if (typeof data.text !== "string" || !data.text.trim()) throw Object.assign(new Error("text is required"), { status: 422 });
+      const note = { id: notes.length + 1, text: data.text.trim() };
+      notes.push(note);
+      res.writeHead(201, { "Content-Type": "application/json", Location: `/notes/${note.id}` });
+      return res.end(JSON.stringify(note));
+    }
+    res.writeHead(404).end();
+  } catch (err) {
+    res.writeHead(err.status ?? 500, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: err.status ? err.message : "Something went wrong" }));
+  }
+});
+server.listen(3000);
+
+const post = (body) => fetch("http://localhost:3000/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+for (const body of ['{"text":"Buy tea"}', "{oops", '{"text":"   "}', JSON.stringify({ text: "x".repeat(20_000) })]) {
+  const r = await post(body);
+  console.log(r.status, r.headers.get("location") ?? "", await r.text());
+}
+server.close();
+```
+
+</Node>
+
+Notice the error handling: an error inside an async handler would otherwise become an unhandled rejection and could crash the server. Catch it and answer with a status code instead, and don't send internal error messages to clients, which can leak details attackers like.
+
+## Serving static files
+
+A web server also hands out files: HTML, CSS, images. Read the file and send it with the right **Content-Type**, or the browser won't know what it is. The dangerous part is the path: a request for `/../../etc/passwd` must not escape your public folder. Resolve the path and check that it's still inside:
+
+<Node title="Static files, safely">
+
+```js
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+const ROOT = path.resolve("public");
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".json": "application/json" };
+
+const server = http.createServer(async (req, res) => {
+  const { pathname } = new URL(req.url, "http://localhost");
+  const wanted = decodeURIComponent(pathname === "/" ? "/index.html" : pathname);
+  const file = path.resolve(ROOT, "." + wanted);
+  if (!file.startsWith(ROOT + path.sep)) {             // trying to escape the folder
+    res.writeHead(403).end("Forbidden");
+    return;
+  }
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream" });
+    res.end(body);
+  } catch (err) {
+    res.writeHead(err.code === "ENOENT" ? 404 : 500).end(err.code === "ENOENT" ? "Not found" : "Error");
+  }
+});
+server.listen(3000);
+
+for (const p of ["/", "/style.css", "/app.js", "/nope.png", "/..%2fpackage.json"]) {
+  const r = await fetch("http://localhost:3000" + p);
+  const text = await r.text();
+  console.log(r.status, p.padEnd(20), r.headers.get("content-type") ?? "", "·", text.length, "chars");
+}
+server.close();
+```
+
+</Node>
+
+<Callout kind="tip" title="Web-standard handlers">
+Node's `req` and `res` are Node's own types. Newer frameworks (Hono, and the server routes in Next.js, Remix and SvelteKit) use the web-standard `Request` and `Response` that `fetch` uses, with a handler like `(request) => new Response("hi")`. The same ideas apply: method, URL, headers, body in; status, headers, body out.
+</Callout>
+
+## Challenges
+
+<NodeCh ask="Write `matchRoute(pattern, pathname)`, which compares a pattern such as `/users/:id/posts/:postId` with a path and returns an object of the parameters (`&#123; id: &quot;7&quot;, postId: &quot;42&quot; &#125;`) when it matches, or `null` when it doesn't. Segments must match one for one; `:name` matches any single non-empty segment.">
+
+```js
+function matchRoute(pattern, pathname) {
+  return pattern === pathname ? {} : null;
+}
+```
+
+```js
+function matchRoute(pattern, pathname) {
+  const p = pattern.split("/").filter(Boolean);
+  const s = pathname.split("/").filter(Boolean);
+  if (p.length !== s.length) return null;
+  const params = {};
+  for (let i = 0; i < p.length; i++) {
+    if (p[i].startsWith(":")) params[p[i].slice(1)] = decodeURIComponent(s[i]);
+    else if (p[i] !== s[i]) return null;
+  }
+  return params;
+}
+```
+
+```js
+return [
+  matchRoute("/users/:id/posts/:postId", "/users/7/posts/42"),
+  matchRoute("/users/:id", "/users/7/posts"),
+  matchRoute("/books", "/books"),
+  matchRoute("/books/:id", "/books"),
+  matchRoute("/tags/:tag", "/tags/node%20js"),
+];
+```
+
+</NodeCh>
+
+<NodeCh ask="Finish the server's handler so that `GET /api/books` returns the whole list as JSON (status 200), `GET /api/books?author=NAME` returns only that author's books, `GET /api/books/ID` returns one book or status 404 with `&#123; &quot;error&quot;: &quot;Not found&quot; &#125;`, and anything else returns 405 for other methods on `/api/books` and 404 otherwise. Use the books in `data/books.json`.">
+
+```js
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+
+const books = JSON.parse(await readFile("data/books.json", "utf8"));
+const server = http.createServer((req, res) => {
+  res.end(JSON.stringify(books));
+});
+server.listen(3000);
+```
+
+```js
+import http from "node:http";
+import { readFile } from "node:fs/promises";
+
+const books = JSON.parse(await readFile("data/books.json", "utf8"));
+const json = (res, status, data) => {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(data));
+};
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  const m = url.pathname.match(/^\/api\/books(?:\/(\d+))?$/);
+  if (!m) return json(res, 404, { error: "Not found" });
+  if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
+  if (m[1]) {
+    const book = books.find((b) => b.id === Number(m[1]));
+    return book ? json(res, 200, book) : json(res, 404, { error: "Not found" });
+  }
+  const author = url.searchParams.get("author");
+  json(res, 200, author ? books.filter((b) => b.author === author) : books);
+});
+server.listen(3000);
+```
+
+```js
+const get = async (p, method = "GET") => { const r = await fetch("http://localhost:3000" + p, { method }); return [r.status, (await r.text()).slice(0, 60)]; };
+const out = [
+  (await (await fetch("http://localhost:3000/api/books")).json()).length,
+  await get("/api/books?author=Kyle%20Simpson"),
+  await get("/api/books/3"),
+  await get("/api/books/9"),
+  await get("/api/books", "DELETE"),
+  await get("/elsewhere"),
+];
+server.close();
+return out;
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `safePath(root, urlPath)`: decode the URL path, map `/` to `/index.html`, resolve it inside the absolute folder `root`, and return the absolute file path, or `null` if the result would be outside `root` (or the path can't be decoded). Use the `path` module.">
+
+```js
+import path from "node:path";
+
+function safePath(root, urlPath) {
+  return path.join(root, urlPath);
+}
+```
+
+```js
+import path from "node:path";
+
+function safePath(root, urlPath) {
+  let decoded;
+  try { decoded = decodeURIComponent(urlPath); } catch { return null; }
+  if (decoded === "/") decoded = "/index.html";
+  const full = path.resolve(root, "." + decoded);
+  return full.startsWith(path.resolve(root) + path.sep) ? full : null;
+}
+```
+
+```js
+return ["/", "/css/site.css", "/../secret.txt", "/a/../../b", "/%2e%2e/x", "/%E0%A4%A", "/a/./b.txt"].map((p) => safePath("/app/public", p));
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Which status code means the client asked for something that doesn't exist?", ["200", "301", "404", "500"], 2, "4xx codes are the client's side."],
+  ["What is `req` in a Node HTTP handler?", ["The response", "A readable stream with the method, URL, headers and body", "A promise", "The server"], 1, "You read the body from it like any stream."],
+  ["Why limit the size of a request body?", ["To make it faster", "Otherwise a client can send enormous bodies and exhaust your memory", "HTTP requires it", "To compress it"], 1, "Count bytes as they arrive and stop at a limit."],
+  ["What protects a static file server from `/../../etc/passwd`?", ["Using path.join", "Resolving the path and checking it's still inside the public folder", "Checking the file exists", "Setting Content-Type"], 1, "Resolve, then compare against the root."],
+  ["Why set a Content-Type header?", ["It's required for status 200", "So the client knows how to interpret the body", "It speeds up the response", "To enable caching"], 1, "text/html, application/json, image/png and so on."],
+]} />
+
+## Exercises
+
+### 1. A tiny web server with three routes
+On your computer, build a server with `/` (an HTML page), `/api/time` (the current time as JSON) and `/api/echo` (POST: send back the JSON body you received). Test it with the browser, with `curl -X POST -d '{"a":1}' localhost:3000/api/echo` and with `fetch` from the browser console.
+
+### 2. Add caching headers
+Extend the static server so it sends `Cache-Control: max-age=3600` for CSS and JS, and supports `If-Modified-Since` with a `304 Not Modified` response using the file's `mtime`.
+
+### 3. Count requests
+Add simple logging to your server: for every request, print the method, path, status code and how long it took in milliseconds when the response finishes (listen for `res`'s `finish` event).

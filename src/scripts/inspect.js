@@ -53,6 +53,7 @@ export function inspect(v, depth = 0, seen = []) {
   if (v instanceof Set) return `Set(${v.size}) ` + join('{', [...v].map((x) => inspect(x, depth + 1, s2)), '}');
   if (typeof WeakMap !== 'undefined' && v instanceof WeakMap) return 'WeakMap { <items unknown> }';
   if (typeof WeakSet !== 'undefined' && v instanceof WeakSet) return 'WeakSet { <items unknown> }';
+  if (ArrayBuffer.isView(v) && v.constructor && v.constructor.name === 'Buffer') return '<Buffer' + [...v.slice(0, 50)].map((x) => ' ' + x.toString(16).padStart(2, '0')).join('') + (v.length > 50 ? ` ... ${v.length - 50} more bytes` : '') + '>';
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return `${v.constructor.name}(${v.length}) ` + join('[', [...v].slice(0, 100).map((x) => inspect(x, depth + 1, s2)), ']');
   if (v instanceof ArrayBuffer) return `ArrayBuffer { byteLength: ${v.byteLength} }`;
   // DOM nodes (only inside a page): show them like a tag

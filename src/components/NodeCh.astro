@@ -1,0 +1,8 @@
+---
+// An auto-checked Node.js challenge: code blocks start, sol, check (as for JsCh), run in the Node
+// imitation. argv, stdin and env work as in Node.astro.
+const { ask, parts = 'start sol check', argv, stdin, env } = Astro.props;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const askHtml = esc(ask).replace(/``\s?([\s\S]*?)\s?``|`([^`]+)`/g, (m, a, b) => '<code>' + (a ?? b) + '</code>');
+---
+<div class="node-ch chal" data-parts={parts} data-ask-html={askHtml} data-argv={argv} data-stdin={stdin} data-env={env}><p class="ch-ask" set:html={askHtml} /><div class="ch-code"><slot /></div></div>

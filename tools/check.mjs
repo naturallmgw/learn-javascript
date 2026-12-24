@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { RUNTIME } from '../src/scripts/runtime.js';
 import { page } from '../src/scripts/page.js';
 import { makeCompiler } from '../src/scripts/tscompile.js';
+import { transformNode, nodeWorkerSource } from '../src/scripts/nodeenv.js';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const root = path.resolve(here, '..');
@@ -63,6 +64,20 @@ function runJs(code, { check, sloppy, limit = 8000 } = {}) {
     w.postMessage({ code, check, sloppy });
   });
 }
+
+const NODE_SRC = nodeWorkerSource() + `\nself.__loadSqlJs = async () => require(${JSON.stringify(path.join(process.env.JSTOOLS || '/tmp/jstools/node_modules', 'sql.js'))})();\n`;
+export function runNode(code, { check, stdin, argv, env, limit = 12000 } = {}) {
+  const t = transformNode(code);
+  return new Promise((resolve) => {
+    const w = new Worker(SHIM + RUNTIME + NODE_SRC + '\nparentPort.on("message", (d) => onmessage({ data: d }));', { eval: true });
+    const out = [];
+    const tm = setTimeout(() => { w.terminate(); resolve({ out, err: 'timed out', stopped: true }); }, limit);
+    w.on('message', (d) => { if (d.t === 'out') out.push(d); else { clearTimeout(tm); w.terminate(); resolve({ ...d, out }); } });
+    w.on('error', (e) => { clearTimeout(tm); w.terminate(); out.push({ k: 'error', s: String(e) }); resolve({ out, err: String(e) }); });
+    w.postMessage({ code: t.code, check, node: { main: code, cjs: t.cjs, sqlite: t.sqlite, stdin, argv, env } });
+  });
+}
+const nodeOpts = (a) => ({ stdin: a.stdin === undefined ? undefined : a.stdin.replace(/\\n/g, '\n'), argv: a.argv ? a.argv.split(/\s+/).filter(Boolean) : [], env: a.env ? Object.fromEntries(a.env.split(/\s+/).filter(Boolean).map((kv) => kv.split('='))) : {} });
 
 function runPage(parts, limit = 6000) {
   return new Promise((resolve) => {
@@ -118,12 +133,12 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
   }
   if ((src.match(/^### \d\. /gm) || []).length < 3) err('fewer than 3 exercises');
   for (const m of src.matchAll(/<(Fig|Callout)\b[^>]*\\"/g)) err(`\\" inside a ${m[1]} attribute (breaks the build)`);
-  for (const m of src.matchAll(/^<(JsCh|DomCh|TsCh|Js|Dom|Ts)\b.*$/gm)) if (!/^<\w+(\s+\w+(=("[^"]*"|\{[^}]*\}))?)*\s*\/?>$/.test(m[0])) err(`opening tag looks broken (a straight quote inside an attribute?): ${m[0].slice(0, 90)}`);
+  for (const m of src.matchAll(/^<(JsCh|DomCh|TsCh|NodeCh|Js|Dom|Ts|Node)\b.*$/gm)) if (!/^<\w+(\s+\w+(=("[^"]*"|\{[^}]*\}))?)*\s*\/?>$/.test(m[0])) err(`opening tag looks broken (a straight quote inside an attribute?): ${m[0].slice(0, 90)}`);
   for (const m of src.matchAll(/<code>[^<]*[{}][^<]*<\/code>/g)) err(`braces inside <code> break MDX; write &#123; &#125;: ${m[0].slice(0, 60)}`);
-  const nlab = (src.match(/^<(Js|Dom|Ts)\b/gm) || []).length;
+  const nlab = (src.match(/^<(Js|Dom|Ts|Node)\b/gm) || []).length;
   const ml = /· (\d+) labs? ·/.exec(fm[1]);
   if (!ml || +ml[1] !== nlab) err(`meta says ${ml ? ml[1] : 'no'} labs, lesson has ${nlab} (run bash tools/fixmeta.sh)`);
-  const nch = (src.match(/<(JsCh|DomCh|TsCh)\b/g) || []).length;
+  const nch = (src.match(/<(JsCh|DomCh|TsCh|NodeCh)\b/g) || []).length;
   if (nch < 3) err(`only ${nch} challenges`);
 
   for (const b of blocksOf(src, 'Js')) {
@@ -134,6 +149,30 @@ for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.mdx')).sort()) {
     if (b.a.expect === 'error') { if (!failed) err(`lab at line ${b.line} should show an error but didn't`); }
     else if (failed) err(`lab at line ${b.line}: ${r.err || r.out.find((o) => o.k === 'error').s}`);
     if (verbose) console.log(`-- ${slug}:${b.line}\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'Node')) {
+    labs++;
+    if (b.a.nocheck) continue;
+    const r = await runNode(b.code[0] || '', nodeOpts(b.a));
+    const failed = r.err || r.out.some((o) => o.k === 'error' && /^Uncaught/.test(o.s));
+    if (b.a.expect === 'error') { if (!failed) err(`Node lab at line ${b.line} should show an error but didn't`); }
+    else if (failed) err(`Node lab at line ${b.line}: ${r.err || r.out.find((o) => o.k === 'error').s}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} (node)\n${show(r)}`);
+  }
+  for (const b of blocksOf(src, 'NodeCh')) {
+    chs++;
+    const names = (b.a.parts || 'start sol check').split(/\s+/);
+    const p = Object.fromEntries(names.map((n, i) => [n, b.code[i]]));
+    if (names.some((n) => p[n] === undefined)) { err(`Node challenge at line ${b.line} has ${b.code.length} code blocks, expected ${names.length}`); continue; }
+    if (!b.a.ask) err(`Node challenge at line ${b.line} has no ask`);
+    const o = nodeOpts(b.a);
+    const pre = p.setup ? p.setup + '\n' : '';
+    const want = await runNode(pre + p.sol, { ...o, check: p.check });
+    if (want.err) { err(`Node answer fails at line ${b.line}: ${want.err}\n${show(want)}`); continue; }
+    if (['[]', 'undefined', 'null', undefined].includes(want.value)) err(`empty Node answer at line ${b.line}: ${want.value}`);
+    const got = await runNode(pre + p.start, { ...o, check: p.check });
+    if (!got.err && got.value === want.value) err(`Node start already passes at line ${b.line}`);
+    if (verbose) console.log(`-- ${slug}:${b.line} node answer ${want.value}\n   start: ${got.err || got.value}`);
   }
   for (const b of blocksOf(src, 'Ts')) {
     labs++;

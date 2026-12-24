@@ -120,3 +120,4 @@ if (loop && !calm) loop.classList.add('run');
 if ($('.js-lab, .js-ch')) import('./labs.js');
 if ($('.dom-lab, .dom-ch')) import('./domlab.js');
 if ($('.ts-lab, .ts-ch')) import('./tslab.js');
+if ($('.node-lab, .node-ch')) import('./nodelab.js');

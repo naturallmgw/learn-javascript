@@ -1,0 +1,278 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Node.js basics"
+track: n
+module: n1
+meta: "about 50 minutes · what Node is · installing Node and choosing a version · the REPL · running files · process.argv · environment variables · globals in Node · ES modules and CommonJS · the built-in modules · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "Node.js runs JavaScript outside the browser, on your computer or a server, where it can read files, open network ports and run for months. It's what powers most JavaScript tooling and a large share of the web's back ends. Welcome to the Brown line. In this first station you'll install Node, run your first scripts, and write a program that reads its own command-line arguments."
+---
+import Fig from '../../components/Fig.astro';
+import Node from '../../components/Node.astro';
+import NodeCh from '../../components/NodeCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="n1-node" wide caption="Node.js takes the V8 engine from Chrome and the same kind of event loop, and swaps the browser's window and document for modules that reach the file system, the network and the operating system." />
+
+## What Node is
+
+In 2009 Ryan Dahl took V8, the JavaScript engine from Chrome, and wrapped it in a program that could run JavaScript from the command line, with an **event loop** (station G1) for files and network connections. That program is Node.js. Everything you learned on the Red, Blue and Green lines works unchanged; what's different is the world around your code:
+
+- There's no `window`, `document` or DOM. Instead there are **modules** for files (`node:fs`), paths (`node:path`), networking (`node:http`), the operating system (`node:os`) and much more.
+- A Node program can run for as long as you like and keep a server open, and it has the same permissions as the user who started it: it can delete your files, so only run code you trust.
+- It's **single-threaded with non-blocking I/O**: while waiting for a disk or network, Node keeps running other callbacks, which is why one Node process can serve thousands of connections.
+
+Other runtimes exist too: **Deno** and **Bun** run JavaScript and TypeScript outside the browser with their own built-in tools. They support most Node APIs, so what you learn here carries over.
+
+## Installing Node
+
+Install the current **LTS** (long-term support) version from nodejs.org, or better, a version manager that lets you switch versions per project: **fnm**, **nvm** (macOS and Linux) or **nvm-windows**. Then check it worked:
+
+```bash
+node --version     # v24.x.x or similar
+npm --version      # npm comes with Node
+```
+
+Even-numbered releases (22, 24) become LTS and get fixes for about three years; use one of those for real projects.
+
+## Running JavaScript with Node
+
+Type `node` with nothing after it to open the **REPL** (read, evaluate, print, loop): type JavaScript, see the result, `.exit` or Ctrl+D to quit. For real programs, save a file and run it:
+
+```js
+// hello.js
+console.log("Hello from Node", process.version);
+```
+
+```bash
+node hello.js
+node --watch hello.js   # rerun whenever the file changes
+```
+
+<Callout kind="note" title="The labs on this line">
+Node runs on your computer, not in a web page, so the labs on the Brown line run in a small imitation of Node inside your browser. It supports Node's built-in modules as these lessons use them, and every lab starts with a folder of sample files at `/app`. Every program in these labs also runs in real Node: copy it into a file and try it.
+</Callout>
+
+## process: your program's view of the world
+
+The global `process` object describes the running program:
+
+- **`process.argv`** is the command line as an array: the path to `node`, the path to your script, then every word you typed after it. `node greet.js Ada --loud` gives `[".../node", ".../greet.js", "Ada", "--loud"]`, so your arguments are `process.argv.slice(2)`.
+- **`process.env`** holds the **environment variables**, text settings that the shell passes to every program, such as `HOME`, `PATH` or your own `PORT`. They're always strings (or `undefined`).
+- **`process.cwd()`** is the folder you ran the program from, **`process.platform`** the operating system, **`process.exitCode`** and **`process.exit()`** control how it ends.
+
+<Node title="Your first Node program" argv="Ada --loud">
+
+```js
+const args = process.argv.slice(2);
+console.log("all of argv:", process.argv);
+console.log("my arguments:", args);
+
+const name = args.find((a) => !a.startsWith("--")) ?? "world";
+const loud = args.includes("--loud");
+const greeting = `Hello, ${name}!`;
+console.log(loud ? greeting.toUpperCase() : greeting);
+
+console.log("running on", process.platform, "in", process.cwd());
+console.log("home folder:", process.env.HOME, "· node", process.version);
+```
+
+</Node>
+
+Try changing the arguments in the code: `process.argv.slice(2)` is just an array, and the rest is JavaScript you already know.
+
+## Environment variables and configuration
+
+Programs read settings from the environment so the same code can run on your laptop and on a server with different values. You set them in the shell:
+
+```bash
+PORT=8080 node server.js           # macOS and Linux
+$env:PORT=8080; node server.js     # Windows PowerShell
+node --env-file=.env server.js     # read them from a .env file (Node 20.6+)
+```
+
+Because everything arrives as text, convert and check values in one place, with sensible defaults:
+
+<Node title="Reading configuration from the environment" env="PORT=8080 LOG_LEVEL=debug">
+
+```js
+function readConfig(env) {
+  const port = Number(env.PORT ?? 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`PORT must be a whole number from 1 to 65535, got "${env.PORT}"`);
+  }
+  return {
+    port,
+    logLevel: env.LOG_LEVEL ?? "info",
+    production: env.NODE_ENV === "production",
+  };
+}
+
+console.log(readConfig(process.env));
+console.log(readConfig({}));                        // all defaults
+try { readConfig({ PORT: "eighty" }); } catch (e) { console.log(e.message); }
+```
+
+</Node>
+
+Never put secrets such as passwords or API keys in your code; put them in environment variables (and keep `.env` files out of git). Station N10 covers this for real deployments.
+
+## Globals in Node
+
+Some globals are the same as in the browser: `console`, `setTimeout`, `setInterval`, `queueMicrotask`, `structuredClone`, `fetch`, `URL`, `TextEncoder`, `crypto` and `AbortController`. Node adds `process`, `Buffer` (raw bytes, station N2) and `setImmediate`, and its global object is `globalThis` (there's no `window`).
+
+## Modules in Node: ESM and CommonJS
+
+Node has two module systems:
+
+- **ES modules** (ESM), the standard `import`/`export` you met in station P1. Use them for new code. A file is ESM if it ends in `.mjs`, or ends in `.js` and the nearest `package.json` has `"type": "module"`.
+- **CommonJS** (CJS), Node's original system: `require()` and `module.exports`. Files ending in `.cjs`, or `.js` without `"type": "module"`. You'll see it in older code and tutorials.
+
+```js
+// ESM                                       // CommonJS
+import fs from "node:fs/promises";           const fs = require("node:fs/promises");
+import { join } from "node:path";            const { join } = require("node:path");
+export function add(a, b) { return a + b; }  module.exports = { add };
+```
+
+Built-in modules are imported with the `node:` prefix, which makes it clear they're part of Node, not packages from npm. In ESM, `import.meta.dirname` and `import.meta.filename` tell you where the current file is (CommonJS has `__dirname` and `__filename`).
+
+<Node title="Built-in modules">
+
+```js
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+console.log("this file:", import.meta.filename);
+console.log("its folder:", import.meta.dirname);
+console.log("a data file next to it:", path.join(import.meta.dirname, "data", "books.json"));
+
+console.log(`${os.cpus().length} CPUs, ${(os.totalmem() / 2 ** 30).toFixed(0)} GB of memory, ${os.platform()}`);
+console.log("a unique id:", randomUUID().length, "characters");
+```
+
+</Node>
+
+Some of the built-in modules you'll meet on this line: `fs` and `path` (N2), `events`, `stream` and `readline` (N3), `http` (N4), `crypto` (N7), `util` (N9), `sqlite` (N6), `test` and `assert` (station P5 and the capstones), plus `os`, `url`, `child_process`, `worker_threads` and `zlib`.
+
+## Exit codes
+
+When a program ends, it reports a number to whoever started it: `0` means success, anything else means failure. Scripts and CI systems check it. Set `process.exitCode = 1` and let the program finish naturally, or call `process.exit(1)` to stop at once (any pending work is dropped). An uncaught error also ends Node with code 1.
+
+## Challenges
+
+<NodeCh ask="Write `parseArgs(list)` that turns command-line words into an object: words starting with `--` become options (`--loud` is `true`, `--name=Ada` is `&quot;Ada&quot;`), and every other word goes into a `_` array in order. Then use it on `process.argv.slice(2)` and store the result in `opts`." argv="report.txt --format=csv --verbose notes.txt">
+
+```js
+function parseArgs(list) {
+  return { _: list };
+}
+const opts = parseArgs(process.argv.slice(2));
+console.log(opts);
+```
+
+```js
+function parseArgs(list) {
+  const out = { _: [] };
+  for (const word of list) {
+    if (word.startsWith("--")) {
+      const [key, value] = word.slice(2).split("=");
+      out[key] = value ?? true;
+    } else {
+      out._.push(word);
+    }
+  }
+  return out;
+}
+const opts = parseArgs(process.argv.slice(2));
+console.log(opts);
+```
+
+```js
+return [opts, parseArgs(["--a=1", "x", "--b"]), parseArgs([])];
+```
+
+</NodeCh>
+
+<NodeCh ask="Finish `readConfig(env)`: `HOST` defaults to `localhost`, `PORT` to `3000` (as a number), `DEBUG` is `true` only when it's the text `1` or `true`, and `ALLOWED_ORIGINS` is a comma-separated list turned into a trimmed array (empty array when missing)." env="PORT=8080 DEBUG=true ALLOWED_ORIGINS=https://a.example,https://b.example">
+
+```js
+function readConfig(env) {
+  return { host: env.HOST, port: env.PORT, debug: env.DEBUG, allowedOrigins: env.ALLOWED_ORIGINS };
+}
+console.log(readConfig(process.env));
+```
+
+```js
+function readConfig(env) {
+  return {
+    host: env.HOST ?? "localhost",
+    port: Number(env.PORT ?? 3000),
+    debug: env.DEBUG === "1" || env.DEBUG === "true",
+    allowedOrigins: env.ALLOWED_ORIGINS ? env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean) : [],
+  };
+}
+console.log(readConfig(process.env));
+```
+
+```js
+return [readConfig(process.env), readConfig({}), readConfig({ DEBUG: "yes", ALLOWED_ORIGINS: " a , b " })];
+```
+
+</NodeCh>
+
+<NodeCh ask="Write `main(args)` for a tiny tool: with no arguments it prints `Usage: greet <name>` to stderr with `console.error` and sets `process.exitCode = 2`; otherwise it prints `Hello, NAME!` for each name and leaves the exit code alone. It returns the exit code it set (or 0)." argv="Ada Grace">
+
+```js
+function main(args) {
+  console.log(`Hello, ${args}!`);
+}
+main(process.argv.slice(2));
+```
+
+```js
+function main(args) {
+  if (args.length === 0) {
+    console.error("Usage: greet <name>");
+    process.exitCode = 2;
+    return 2;
+  }
+  for (const name of args) console.log(`Hello, ${name}!`);
+  return 0;
+}
+main(process.argv.slice(2));
+```
+
+```js
+const a = main(["Linus"]);
+const b = main([]);
+const code = process.exitCode;
+process.exitCode = 0;
+return [a, b, code];
+```
+
+</NodeCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["What does Node.js replace from the browser?", ["The JavaScript language", "The DOM and window, with modules for files, network and the OS", "V8", "The event loop"], 1, "The language and engine are the same."],
+  ["For `node app.js one two`, what is `process.argv.slice(2)`?", ["[\"app.js\", \"one\", \"two\"]", "[\"one\", \"two\"]", "\"one two\"", "[\"node\", \"app.js\"]"], 1, "The first two entries are node and the script."],
+  ["What type are values in `process.env`?", ["Whatever you set", "Always strings (or undefined)", "Numbers when they look like numbers", "Booleans"], 1, "Convert them yourself, for example with Number()."],
+  ["Which file is always an ES module?", ["app.cjs", "app.mjs", "app.js", "app.json"], 1, ".mjs is ESM; .js depends on package.json's type."],
+  ["What does exit code 0 mean?", ["An error", "Success", "The program is still running", "Out of memory"], 1, "Anything else signals failure."],
+]} />
+
+## Exercises
+
+### 1. Install Node and use the REPL
+Install the current LTS with a version manager. In the REPL, try `process.version`, `os.cpus().length` (after `const os = require("node:os")`), and `[1, 2, 3].map(x => x * 2)`. Then make `greet.js` from the first lab and run it with different arguments.
+
+### 2. A greeting script with options
+Extend the greeting program: `--lang=fr` (or es, bn) changes the greeting, `--times=3` repeats it, and `--help` prints usage and exits with code 0. Unknown options print an error and exit with code 2.
+
+### 3. Explore the environment
+Write `env.js` that prints the environment variables whose names you pass as arguments, or all of them sorted by name when you pass none. Run it with `NODE_ENV=production node env.js NODE_ENV HOME` and try `node --env-file=.env env.js` with a small `.env` file.
