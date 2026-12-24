@@ -1,0 +1,671 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a browser game"
+track: x
+module: x2
+meta: "about 100 minutes · planning a game · the fixed-step game loop · input as held keys and a pointer · levels from strings · circle-and-box collisions · bouncing off the paddle · game states · score, lives and a saved high score · sound with Web Audio · pausing · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The second project is a game: a brick-breaker with three levels, tough bricks, lives, a saved high score, sound and a pause key, drawn on a canvas with no library. Station O9 showed the canvas and a simple loop. Here you'll build the loop properly, so the game plays the same on every screen, and organise a real game around a small state machine."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x2-loop" wide caption="The screen asks for a new frame about 60 times a second (or 120, or 144). Each frame adds the time that passed to an accumulator, runs update() in fixed 1/120-second steps for as long as there's enough time saved, then draws once." />
+
+## What you'll build
+
+As with the to-do app, write the feature list first and stop when it's done:
+
+1. A paddle you move with the mouse, a finger, or ← and →.
+2. A ball that starts on the paddle and launches with a click or Space.
+3. Bricks laid out from a few lines of text, some needing two or three hits, some unbreakable.
+4. Where the ball hits the paddle decides the angle it leaves at, so you can aim.
+5. Score, three lives, three levels, and a best score that survives a reload.
+6. A title screen, a pause (P or Escape, and automatically when you leave the tab), "level clear" and "game over".
+7. Short sound effects, with M to mute.
+
+The game is built from three ideas: a **fixed-step loop**, the **world as plain data** (paddle, ball and bricks are objects in arrays, and `draw()` paints them), and a **state machine** that says which screen you're on. You'll build them in that order.
+
+## Step 1: a loop that doesn't depend on the screen
+
+Station O9's loop multiplied every speed by `dt`, the time since the last frame. That's fine for a bouncing ball, but it has two problems in a real game.
+
+- **Results depend on the frame rate.** With gravity or friction, a step of 1/30 s and two steps of 1/60 s don't land in the same place, so a jump can be higher on a 144 Hz screen than on a 60 Hz one.
+- **Fast objects tunnel.** If the ball moves 15 pixels in one long frame, it can jump right over a 10-pixel brick without ever touching it.
+
+The fix is to separate *time passing* from *physics steps*. Each frame adds the real time that passed to an **accumulator**. Then `update()` runs in **fixed** steps (here 1/120 s) for as long as enough time is saved up, and the leftover stays for the next frame. On a 60 Hz screen that's two updates per frame; on 144 Hz it's sometimes one and sometimes zero; the physics sees exactly the same steps either way.
+
+<Js title="Step 1: why fixed steps">
+
+```js
+// A ball falling under gravity for one second, simulated with different frame rates.
+const G = 980;                                     // pixels per second², like a real drop
+
+function variableSteps(fps) {
+  let y = 0, v = 0;
+  const dt = 1 / fps;
+  for (let t = 0; t < 1 - 1e-9; t += dt) { v += G * dt; y += v * dt; }
+  return y;
+}
+console.log("Variable dt, 30 fps: ", variableSteps(30).toFixed(1), "px");
+console.log("Variable dt, 60 fps: ", variableSteps(60).toFixed(1), "px");
+console.log("Variable dt, 144 fps:", variableSteps(144).toFixed(1), "px");
+
+// The same drop with a fixed 1/120 s step, fed by frames of any length.
+function fixedSteps(fps) {
+  const STEP = 1 / 120;
+  let y = 0, v = 0, acc = 0, steps = 0;
+  const frame = 1 / fps;
+  for (let t = 0; t < 1 - 1e-9; t += frame) {
+    acc += frame;
+    while (acc >= STEP - 1e-9) { v += G * STEP; y += v * STEP; acc -= STEP; steps++; }
+  }
+  return `${y.toFixed(1)} px after ${steps} steps`;
+}
+console.log("Fixed step, 30 fps:   ", fixedSteps(30));
+console.log("Fixed step, 60 fps:   ", fixedSteps(60));
+console.log("Fixed step, 144 fps:  ", fixedSteps(144));
+
+// Tunnelling: a ball moving 900 px/s towards a wall 4 px thick at x = 100.
+function touchesWall(stepSeconds) {
+  for (let x = 0; x < 200; x += 900 * stepSeconds) if (x >= 100 && x <= 104) return true;
+  return false;
+}
+console.log("Steps of 1/20 s touch the wall? ", touchesWall(1 / 20));   // 45 px per step
+console.log("Steps of 1/120 s touch the wall?", touchesWall(1 / 120));  // 7.5 px per step
+console.log("Steps of 1/240 s touch the wall?", touchesWall(1 / 240));  // 3.75 px per step
+```
+
+</Js>
+
+The variable-step results differ by several pixels; the fixed-step results are identical. Smaller steps also make tunnelling much rarer. Keep the ball's speed below about half a brick's height per step and it can't skip a brick at all: at 1/120 s and 600 pixels a second, the ball moves 5 pixels per step.
+
+In the browser, the loop looks like this:
+
+```js
+const STEP = 1 / 120;
+let acc = 0, last = performance.now();
+
+function frame(now) {
+  acc += Math.min(0.1, (now - last) / 1000);   // cap it: after a pause, don't try to catch up 30 s
+  last = now;
+  while (acc >= STEP) { update(STEP); acc -= STEP; }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+The `Math.min(0.1, …)` cap matters. When the tab is hidden, `requestAnimationFrame` stops; when it comes back, `now - last` could be minutes. Without the cap, the loop would try to run thousands of updates at once (the "spiral of death") and the ball would be gone before you saw it.
+
+<Callout kind="deep" title="Smoothing the leftover">
+After the `while`, `acc` holds part of a step that hasn't been simulated yet. Professional loops pass `acc / STEP` (a number from 0 to 1) to `draw()` and draw each object between its previous and current position by that fraction. At 120 steps a second the difference is too small to see, so this game skips it, but you'll write a stepper that returns that fraction in challenge 3.
+</Callout>
+
+## Step 2: the world and its collisions
+
+Now the world. Everything is plain data: the paddle and ball are objects, and the bricks are an array of `{ x, y, w, h, hp }` built from a few strings, where each character is one brick: `.` is a gap and a digit is how many hits it takes. Designing a new level is then just editing text.
+
+Input follows station O9's rule: event handlers only *record* what the player is doing (keys held, where the pointer is), and `update()` reads it. Collisions use the nearest-point test for a circle and a box, with one addition: it reports **which side** was hit, so the ball bounces the right way. If the nearest point is further away sideways than up or down, the ball hit a side.
+
+<Dom title="Step 2: paddle, ball, bricks and collisions" height="390" nocheck>
+
+```html
+<canvas id="game" width="480" height="320" tabindex="0" style="border:1px solid #ccd; border-radius:8px; max-width:100%; background:#0f172a; touch-action:none"></canvas>
+<p style="margin:4px 0">Click the game, then use the mouse or ← and →. Click or press Space to launch.</p>
+```
+
+```js
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ----- the world, as plain data -----
+const LEVEL = [
+  "..........",
+  ".11111111.",
+  ".12222221.",
+  ".11111111.",
+];
+const COLORS = { 1: "#22c55e", 2: "#eab308", 3: "#ef4444" };
+
+function parseLevel(rows) {
+  const bricks = [];
+  const w = W / rows[0].length, h = 18;
+  rows.forEach((row, r) => [...row].forEach((ch, c) => {
+    if (ch !== ".") bricks.push({ x: c * w + 2, y: 40 + r * h + 2, w: w - 4, h: h - 4, hp: Number(ch) });
+  }));
+  return bricks;
+}
+
+const paddle = { x: W / 2 - 40, y: H - 24, w: 80, h: 10, speed: 420 };
+const ball = { x: 0, y: 0, vx: 0, vy: 0, r: 6, stuck: true };
+let bricks = parseLevel(LEVEL);
+
+// ----- input: handlers only record; update() acts -----
+const held = new Set();
+let pointerX = null;
+canvas.addEventListener("keydown", (e) => {
+  if (["ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault(); // don't scroll the page
+  held.add(e.key);
+  if (e.key === " ") launch();
+});
+canvas.addEventListener("keyup", (e) => held.delete(e.key));
+canvas.addEventListener("pointermove", (e) => {
+  const box = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - box.left) * (W / box.width);   // page pixels → canvas pixels
+});
+canvas.addEventListener("pointerdown", () => { canvas.focus(); launch(); });
+
+function launch() {
+  if (!ball.stuck) return;
+  ball.stuck = false;
+  ball.vx = 140; ball.vy = -260;
+}
+
+// Circle against box: null if apart, otherwise which way to bounce.
+function hit(b, r) {
+  const nx = clamp(b.x, r.x, r.x + r.w);    // the point of the box nearest the centre
+  const ny = clamp(b.y, r.y, r.y + r.h);
+  const dx = b.x - nx, dy = b.y - ny;
+  if (dx * dx + dy * dy >= b.r * b.r) return null;
+  return Math.abs(dx) > Math.abs(dy) ? "side" : "topOrBottom";
+}
+
+// ----- update: one fixed step of the world -----
+function update(dt) {
+  const dir = (held.has("ArrowRight") ? 1 : 0) - (held.has("ArrowLeft") ? 1 : 0);
+  if (dir) { pointerX = null; paddle.x += dir * paddle.speed * dt; }   // keys win until the mouse moves again
+  else if (pointerX !== null) paddle.x = pointerX - paddle.w / 2;
+  paddle.x = clamp(paddle.x, 0, W - paddle.w);
+
+  if (ball.stuck) { ball.x = paddle.x + paddle.w / 2; ball.y = paddle.y - ball.r - 1; return; }
+
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+  if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y < ball.r) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+  if (ball.y > H + ball.r) { ball.stuck = true; console.log("Missed! Click or press Space to launch again."); return; }
+
+  // The paddle: where it hits sets the angle (straight up in the middle, 60° at the ends).
+  if (ball.vy > 0 && hit(ball, paddle)) {
+    const t = clamp((ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2), -1, 1);
+    const speed = Math.hypot(ball.vx, ball.vy), angle = t * Math.PI / 3;
+    ball.vx = speed * Math.sin(angle);
+    ball.vy = -speed * Math.cos(angle);
+  }
+
+  // Bricks: bounce away from the one we hit, and damage it.
+  for (const brick of bricks) {
+    const side = hit(ball, brick);
+    if (!side) continue;
+    if (side === "side") ball.vx = Math.abs(ball.vx) * (ball.x < brick.x + brick.w / 2 ? -1 : 1);
+    else ball.vy = Math.abs(ball.vy) * (ball.y < brick.y + brick.h / 2 ? -1 : 1);
+    brick.hp--;
+    break;                                    // one brick per step keeps bounces clean
+  }
+  bricks = bricks.filter((b) => b.hp > 0);
+  if (bricks.length === 0) { console.log("Level clear!"); bricks = parseLevel(LEVEL); ball.stuck = true; }
+}
+
+// ----- draw: paint the data, change nothing -----
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  for (const b of bricks) { ctx.fillStyle = COLORS[b.hp]; ctx.fillRect(b.x, b.y, b.w, b.h); }
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+  if (ball.stuck) {
+    ctx.font = "15px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Click or press Space to launch", W / 2, H / 2 + 40);
+  }
+}
+
+// ----- the fixed-step loop from step 1 -----
+const STEP = 1 / 120;
+let acc = 0, last = performance.now();
+requestAnimationFrame(function frame(now) {
+  acc += Math.min(0.1, (now - last) / 1000); last = now;
+  while (acc >= STEP) { update(STEP); acc -= STEP; }
+  draw();
+  requestAnimationFrame(frame);
+});
+```
+
+</Dom>
+
+Try hitting the ball with the very end of the paddle: it leaves at a steep angle. A yellow brick turns green after one hit because its `hp` drops to 1 and `draw()` looks up the colour from `hp`. Nothing in `update()` knows about colours, and nothing in `draw()` changes the world. Keeping them apart is what lets the loop call them at different rates.
+
+## Step 3: states, score, sound and the finished game
+
+A game has screens: a title, the moment before the ball is served, play, pause, "level clear", "game over" and "you won". Instead of a tangle of booleans (`isPaused`, `isOver`, `showTitle`…), keep one variable, `state`, and let `update()`, `draw()` and the input handlers ask what it is. Every change of screen happens in one small function, `setState`, which also resets a timer so a screen can last a fixed time.
+
+| State | What happens | Leaves when |
+|---|---|---|
+| `title` | shows the name and the best score | click or Space → `serve` (new game) |
+| `serve` | the ball sits on the paddle | click or Space → `play` |
+| `play` | the world updates | ball lost → `serve` or `over`; bricks gone → `clear` |
+| `paused` | nothing moves | P, Escape, click or Space → `play` |
+| `clear` | "Level 2" for 1.5 seconds | timer → `serve` (next level) or `won` |
+| `over`, `won` | final score | click or Space → `serve` (new game) |
+
+The rest is polish that players notice:
+
+- **Tough and unbreakable bricks.** Digits are hits; `#` is a brick that never breaks (its `hp` is `Infinity`). A level is clear when only unbreakable bricks are left.
+- **Score with a streak.** Each brick hit scores 10 × the number of bricks hit since the ball last touched the paddle, so long rallies pay.
+- **A saved best score** in `localStorage`, with the same fallback as the to-do app for when storage is blocked (as it is in these labs).
+- **Sound** from the **Web Audio API**: an oscillator makes a short beep with no sound files at all. Browsers only allow audio after the player has clicked or pressed a key, so the `AudioContext` is created on the first input.
+- **Pause** on P or Escape, and automatically when the tab is hidden or the game loses focus, so nobody loses a life while reading a message.
+- **Sharp drawing** on high-DPI screens (station O9) and a few **particles** when a brick breaks.
+
+<Dom title="Build: the finished brick-breaker" height="470" nocheck>
+
+```html
+<canvas id="game" tabindex="0" style="display:block; width:100%; max-width:480px; aspect-ratio:4/3; border-radius:8px; background:#0f172a; touch-action:none; outline-offset:2px"></canvas>
+<p style="margin:6px 0; font:14px system-ui">Mouse, finger or ← → to move · click or Space to launch · P pauses · M mutes</p>
+```
+
+```js
+// ===== setup: a sharp canvas of 480 × 360 game pixels =====
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = 480, H = 360;
+const dpr = window.devicePixelRatio || 1;
+canvas.width = W * dpr; canvas.height = H * dpr;
+ctx.scale(dpr, dpr);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// ===== saving the best score (storage may be blocked) =====
+const store = (() => {
+  try { localStorage.setItem("probe", "1"); localStorage.removeItem("probe"); return localStorage; }
+  catch { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; }
+})();
+let best = Number(store.getItem("breaker-best")) || 0;
+
+// ===== sound: tiny beeps from an oscillator =====
+let audio = null, muted = false;
+function startAudio() {
+  if (audio) return;
+  try { audio = new AudioContext(); } catch { audio = null; }
+}
+function beep(freq, ms = 70, type = "square") {
+  if (!audio || muted) return;
+  const t = audio.currentTime, osc = audio.createOscillator(), gain = audio.createGain();
+  osc.type = type; osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.06, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);   // fade out, no click
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t); osc.stop(t + ms / 1000);
+}
+
+// ===== levels: one character per brick =====
+const LEVELS = [
+  ["..........",
+   ".11111111.",
+   ".11111111.",
+   "..111111.."],
+  ["2222222222",
+   "1111111111",
+   "1.1.11.1.1",
+   "1111111111"],
+  ["3.3.33.3.3",
+   "2222222222",
+   "1##1111##1",
+   "1111111111",
+   ".11....11."],
+];
+const COLORS = { 1: "#22c55e", 2: "#eab308", 3: "#ef4444", Infinity: "#64748b" };
+
+function parseLevel(rows) {
+  const w = W / rows[0].length, h = 18, bricks = [];
+  rows.forEach((row, r) => [...row].forEach((ch, c) => {
+    if (ch === ".") return;
+    bricks.push({ x: c * w + 2, y: 46 + r * h + 2, w: w - 4, h: h - 4, hp: ch === "#" ? Infinity : Number(ch) });
+  }));
+  return bricks;
+}
+
+// ===== the world =====
+const paddle = { x: 0, y: H - 26, w: 84, h: 10, speed: 460 };
+const ball = { x: 0, y: 0, vx: 0, vy: 0, r: 6 };
+let bricks = [], particles = [];
+let level = 0, lives = 3, score = 0, streak = 0;
+
+// ===== the state machine =====
+let state = "title", stateTime = 0;
+function setState(next) { state = next; stateTime = 0; }
+
+function newGame() {
+  level = 0; lives = 3; score = 0;
+  startLevel();
+}
+function startLevel() {
+  bricks = parseLevel(LEVELS[level]);
+  paddle.x = W / 2 - paddle.w / 2;
+  setState("serve");
+}
+function launch() {
+  const speed = 300 + 40 * level, angle = (Math.random() - 0.5) * 0.8;   // a little to one side
+  ball.vx = speed * Math.sin(angle);
+  ball.vy = -speed * Math.cos(angle);
+  streak = 0;
+  setState("play");
+  beep(520);
+}
+function gameEnded(next) {
+  if (score > best) { best = score; store.setItem("breaker-best", best); }
+  setState(next);
+}
+function pause() { if (state === "play") { setState("paused"); beep(220, 90, "sine"); } }
+
+// One "action" button: click, tap or Space does whatever this screen needs.
+function action() {
+  startAudio();
+  if (state === "title" || state === "over" || state === "won") newGame();
+  else if (state === "serve") launch();
+  else if (state === "paused") setState("play");
+}
+
+// ===== input =====
+const held = new Set();
+let pointerX = null;
+canvas.addEventListener("keydown", (e) => {
+  if (["ArrowLeft", "ArrowRight", " ", "Escape"].includes(e.key)) e.preventDefault();
+  if (e.repeat) return;                        // holding a key fires keydown again and again
+  held.add(e.key.toLowerCase());
+  if (e.key === " ") action();
+  else if (e.key === "p" || e.key === "P" || e.key === "Escape") state === "paused" ? action() : pause();
+  else if (e.key === "m" || e.key === "M") { muted = !muted; startAudio(); }
+});
+canvas.addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
+canvas.addEventListener("pointermove", (e) => {
+  const box = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - box.left) * (W / box.width);
+});
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.focus();
+  const box = canvas.getBoundingClientRect();
+  pointerX = (e.clientX - box.left) * (W / box.width);
+  action();
+});
+canvas.addEventListener("blur", () => { held.clear(); pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+
+// ===== collisions =====
+function hit(b, r) {
+  const nx = clamp(b.x, r.x, r.x + r.w), ny = clamp(b.y, r.y, r.y + r.h);
+  const dx = b.x - nx, dy = b.y - ny;
+  if (dx * dx + dy * dy >= b.r * b.r) return null;
+  return Math.abs(dx) > Math.abs(dy) ? "side" : "topOrBottom";
+}
+function burst(x, y, color) {
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2, s = 40 + Math.random() * 120;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5, color });
+  }
+}
+
+// ===== update: one fixed step =====
+function update(dt) {
+  stateTime += dt;
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.life -= dt; }
+  particles = particles.filter((p) => p.life > 0);
+
+  if (state === "clear" && stateTime > 1.5) {
+    level++;
+    if (level < LEVELS.length) startLevel(); else gameEnded("won");
+  }
+  if (state !== "play" && state !== "serve") return;
+
+  // the paddle
+  const dir = (held.has("arrowright") || held.has("d") ? 1 : 0) - (held.has("arrowleft") || held.has("a") ? 1 : 0);
+  if (dir) { pointerX = null; paddle.x += dir * paddle.speed * dt; }
+  else if (pointerX !== null) paddle.x = pointerX - paddle.w / 2;
+  paddle.x = clamp(paddle.x, 0, W - paddle.w);
+
+  if (state === "serve") { ball.x = paddle.x + paddle.w / 2; ball.y = paddle.y - ball.r - 1; return; }
+
+  // the ball and the walls
+  ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+  if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); beep(330, 30); }
+  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); beep(330, 30); }
+  if (ball.y < ball.r + 30) { ball.y = ball.r + 30; ball.vy = Math.abs(ball.vy); beep(330, 30); } // below the score bar
+  if (ball.y > H + ball.r) {
+    lives--;
+    beep(110, 300, "sawtooth");
+    if (lives > 0) setState("serve"); else gameEnded("over");
+    return;
+  }
+
+  // the paddle: aim by where it hits, and speed up a little each time
+  if (ball.vy > 0 && hit(ball, paddle)) {
+    const t = clamp((ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2), -1, 1);
+    const speed = Math.min(620, Math.hypot(ball.vx, ball.vy) * 1.02), angle = t * Math.PI / 3;
+    ball.vx = speed * Math.sin(angle);
+    ball.vy = -speed * Math.cos(angle);
+    streak = 0;
+    beep(440, 50);
+  }
+
+  // the bricks
+  for (const brick of bricks) {
+    const side = hit(ball, brick);
+    if (!side) continue;
+    if (side === "side") ball.vx = Math.abs(ball.vx) * (ball.x < brick.x + brick.w / 2 ? -1 : 1);
+    else ball.vy = Math.abs(ball.vy) * (ball.y < brick.y + brick.h / 2 ? -1 : 1);
+    if (brick.hp === Infinity) { beep(160, 40); break; }
+    brick.hp--;
+    streak++;
+    score += 10 * streak;
+    if (brick.hp === 0) { burst(brick.x + brick.w / 2, brick.y + brick.h / 2, COLORS[1]); beep(660 + 40 * Math.min(streak, 10), 60); }
+    else beep(560, 40);
+    break;
+  }
+  bricks = bricks.filter((b) => b.hp > 0);
+  if (bricks.every((b) => b.hp === Infinity)) { setState("clear"); beep(880, 200, "triangle"); }
+}
+
+// ===== draw: paint the data and the current screen =====
+function text(str, y, size = 16, color = "#e2e8f0") {
+  ctx.fillStyle = color; ctx.font = `${size}px system-ui, sans-serif`; ctx.textAlign = "center";
+  ctx.fillText(str, W / 2, y);
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // the score bar
+  ctx.fillStyle = "#1e293b"; ctx.fillRect(0, 0, W, 30);
+  ctx.fillStyle = "#e2e8f0"; ctx.font = "14px system-ui, sans-serif"; ctx.textAlign = "left";
+  ctx.fillText(`Score ${score}`, 10, 20);
+  ctx.textAlign = "center"; ctx.fillText(`Level ${level + 1}   Best ${Math.max(best, score)}`, W / 2, 20);
+  for (let i = 0; i < lives; i++) { ctx.beginPath(); ctx.arc(W - 16 - i * 16, 15, 5, 0, Math.PI * 2); ctx.fill(); }
+
+  if (state === "title") {
+    text("BRICK BREAKER", H / 2 - 30, 34);
+    text(best ? `Best score: ${best}` : "Break every brick you can", H / 2 + 6);
+    text("Click or press Space to start", H / 2 + 40, 15, "#94a3b8");
+    return;
+  }
+
+  for (const b of bricks) { ctx.fillStyle = COLORS[b.hp]; ctx.fillRect(b.x, b.y, b.w, b.h); }
+  for (const p of particles) { ctx.globalAlpha = p.life * 2; ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+  if (state === "play" || state === "serve" || state === "paused") {
+    ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  if (state === "serve") text("Click or press Space to launch", H / 2 + 60, 15, "#94a3b8");
+  if (state === "paused") { text("Paused", H / 2 + 20, 28); text("Click, P or Space to carry on", H / 2 + 50, 15, "#94a3b8"); }
+  if (state === "clear") text(level + 1 < LEVELS.length ? `Level ${level + 2}` : "Last level done!", H / 2 + 40, 28);
+  if (state === "over") { text("Game over", H / 2 + 20, 30); text(`Score ${score} · click to play again`, H / 2 + 52, 15, "#94a3b8"); }
+  if (state === "won") { text("You won!", H / 2 + 20, 30); text(`Score ${score} · click to play again`, H / 2 + 52, 15, "#94a3b8"); }
+}
+
+// ===== the fixed-step loop =====
+const STEP = 1 / 120;
+let acc = 0, last = performance.now();
+requestAnimationFrame(function frame(now) {
+  acc += Math.min(0.1, (now - last) / 1000); last = now;
+  while (acc >= STEP) { update(STEP); acc -= STEP; }
+  draw();
+  requestAnimationFrame(frame);
+});
+```
+
+</Dom>
+
+Some things to notice in the finished code:
+
+- **`state` decides everything.** `update()` returns early unless the game is being played or served, `draw()` paints the overlay for the current screen, and one `action()` function answers every click and Space press.
+- **`stateTime`** counts how long the current screen has been up, which is how "level clear" knows to move on after 1.5 seconds without a separate `setTimeout` that could fire while paused.
+- **`e.repeat`.** Holding a key fires `keydown` over and over. Movement reads the `held` set, so repeats would only toggle pause many times a second; ignoring them fixes that.
+- **The ball can't leave through the score bar,** because the top wall is at y = 30 instead of 0.
+
+<Callout kind="note" title="Games and accessibility">
+A canvas is one image to a screen reader. Give the canvas an `aria-label`, put the score and lives in a normal element with `aria-live="polite"` as well as on the canvas, offer keyboard controls for everything (this game does), and let players slow the game down. Respect `prefers-reduced-motion` by turning off particles and screen effects.
+</Callout>
+
+<Callout kind="deep" title="When to reach for an engine">
+For bigger 2D games, **Phaser** gives you scenes (the same idea as the state machine here), sprites, physics, tile maps and sound; **PixiJS** is a fast WebGL renderer you build your own game around; **Three.js** and **Babylon.js** do 3D. Everything in this capstone, the fixed step, input as data and states, is still how those engines work inside.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `parseLevel(rows, width)`. Each string in `rows` is one row of bricks, all the same length. Bricks are `width / row length` wide and 20 high, and row `r` starts at y = `40 + r * 20`. `.` is a gap, a digit `1` to `9` is a brick with that many hit points (`hp`), and `#` is an unbreakable brick with `hp` set to `Infinity`. Return `&#123; x, y, w, h, hp &#125;` objects in reading order (left to right, top to bottom).">
+
+```js
+function parseLevel(rows, width) {
+  const bricks = [];
+  // For each row r and each character c in it, push a brick unless it's "."
+  return bricks;
+}
+```
+
+```js
+function parseLevel(rows, width) {
+  const bricks = [];
+  rows.forEach((row, r) => {
+    const w = width / row.length;
+    [...row].forEach((ch, c) => {
+      if (ch === ".") return;
+      bricks.push({ x: c * w, y: 40 + r * 20, w, h: 20, hp: ch === "#" ? Infinity : Number(ch) });
+    });
+  });
+  return bricks;
+}
+```
+
+```js
+const show = (bricks) => bricks.map((b) => `${b.x},${b.y},${b.w},${b.h},${b.hp}`);
+return [
+  show(parseLevel(["1.2", "#3."], 300)),
+  show(parseLevel(["....", "9..1"], 400)),
+  show(parseLevel([".."], 100)),
+  show(parseLevel([], 100)),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `paddleBounce(ball, paddle)` that returns a new ball leaving the paddle upwards. Work out where the ball hit: `t` is `(ball.x − paddle centre) / (paddle.w / 2)`, kept between −1 and 1. The new direction is `t × 60°` from straight up (to the right when `t` is positive), and the speed stays the same: `vx = speed × sin(angle)`, `vy = −speed × cos(angle)`. Keep every other property, and don't change the objects you're given.">
+
+```js
+function paddleBounce(ball, paddle) {
+  // This only flips the ball, so the player can't aim.
+  ball.vy = -ball.vy;
+  return ball;
+}
+```
+
+```js
+function paddleBounce(ball, paddle) {
+  const centre = paddle.x + paddle.w / 2;
+  const t = Math.max(-1, Math.min(1, (ball.x - centre) / (paddle.w / 2)));
+  const speed = Math.hypot(ball.vx, ball.vy);
+  const angle = t * Math.PI / 3;
+  return { ...ball, vx: speed * Math.sin(angle), vy: -speed * Math.cos(angle) };
+}
+```
+
+```js
+const r2 = (n) => Math.round(n * 100) / 100 + 0;     // + 0 turns -0 into 0
+const pad = { x: 0, w: 100 };
+const go = (x) => { const b = paddleBounce({ x, y: 300, vx: 3, vy: 4, r: 5 }, pad); return `${r2(b.vx)},${r2(b.vy)},${b.r},${b.y}`; };
+const original = { x: 75, y: 300, vx: 3, vy: 4, r: 5 };
+paddleBounce(original, pad);
+return [go(50), go(100), go(0), go(75), go(200), go(-50), `${original.vx},${original.vy}`];
+```
+
+</JsCh>
+
+<JsCh ask="Write `makeStepper(step, update, maxSteps = 5)`. It returns a function `advance(dt)` for each frame: add `dt` to a saved total, then call `update(step)` while the total is at least `step`, taking `step` off each time. Call it at most `maxSteps` times per frame; if that limit is reached, throw away whatever time is left over, so a slow computer slows the game down instead of freezing it. `advance` returns the leftover as a fraction of a step (`leftover / step`).">
+
+```js
+function makeStepper(step, update, maxSteps = 5) {
+  return function advance(dt) {
+    update(dt);          // variable steps: the game depends on the frame rate
+    return 0;
+  };
+}
+```
+
+```js
+function makeStepper(step, update, maxSteps = 5) {
+  let acc = 0;
+  return function advance(dt) {
+    acc += dt;
+    let n = 0;
+    while (acc >= step && n < maxSteps) { update(step); acc -= step; n++; }
+    if (n === maxSteps && acc >= step) acc = 0;   // too far behind: drop the backlog
+    return acc / step;
+  };
+}
+```
+
+```js
+const r2 = (n) => Math.round(n * 100) / 100;
+const calls = [];
+const advance = makeStepper(0.25, (s) => calls.push(s));
+const out = [];
+for (const dt of [0.1, 0.2, 0.5, 3, 0.25]) {
+  const before = calls.length;
+  const alpha = advance(dt);
+  out.push(`${calls.length - before} steps, ${r2(alpha)}`);
+}
+const two = makeStepper(1, () => {}, 2);
+out.push(r2(two(2.5)), r2(two(0.5)), r2(two(9)));
+out.push(calls.every((s) => s === 0.25));
+return out;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["Why run update() in fixed steps instead of once per frame with dt?", ["It's faster", "The game behaves the same at every frame rate, and fast objects tunnel less", "requestAnimationFrame requires it", "So draw() can be skipped"], 1, "Physics with fixed steps gives the same results on a 60 Hz and a 144 Hz screen."],
+  ["What does capping the frame time with Math.min(0.1, …) prevent?", ["Blurry drawing", "A flood of catch-up updates after the tab was hidden", "Key repeat", "Audio clicks"], 1, "Without the cap, minutes of saved time would run all at once."],
+  ["In this game, what may an input handler do?", ["Move the paddle directly", "Record what the player is doing, or ask for a change of state", "Draw on the canvas", "Change the ball's speed"], 1, "update() reads the recorded input on the next step."],
+  ["Why keep one `state` variable instead of booleans like isPaused and isOver?", ["Booleans are slow", "Only one screen can be active, so impossible mixes like paused and over can't happen", "Canvas needs strings", "It saves memory"], 1, "A state machine lists the screens and the ways between them."],
+  ["Why is the AudioContext created on the first click or key press?", ["It's faster", "Browsers only allow sound to start after the user has interacted with the page", "Oscillators need a click event", "To save battery"], 1, "Autoplay rules block sound until the user acts."],
+]} />
+
+## Exercises
+
+### 1. Power-ups
+When a brick breaks, sometimes drop a power-up that falls towards the paddle: a wider paddle for 10 seconds, three balls instead of one, or a slower ball. Keep power-ups and balls in arrays, and use `stateTime`-style timers counted in `update()`, not `setTimeout`, so they stop while paused.
+
+### 2. A level editor
+Build a page with a grid of cells you click to cycle through `.`, `1`, `2`, `3` and `#`, showing the level strings below it and a "Play this level" button. Save custom levels in `localStorage` and add them to the game's level list.
+
+### 3. Rebuild it in Phaser
+Make the same game in Phaser 3 with a scene for each state (`TitleScene`, `GameScene`, `GameOverScene`) and its arcade physics for the collisions. Which parts of your own code did the engine replace, and which did you still write?

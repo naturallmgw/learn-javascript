@@ -1,0 +1,663 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone: a weather dashboard"
+track: x
+module: x3
+meta: "about 100 minutes · a real public API with no key · fetch with async and await · timeouts and status checks · loading, empty and error states · a debounced search with cancelling · an accessible suggestion list · caching with an expiry · geolocation · a chart drawn on a canvas · 3 labs · 3 challenges · 5-question quiz · 3 exercises"
+lede: "The third project talks to the real world: a weather dashboard for any city, using the free Open-Meteo service, which needs no account or key. Type a city, pick it from the suggestions, and see the weather now, the next 24 hours as a chart and the week ahead. Most of the work isn't the weather; it's handling everything a network can do to you."
+---
+import Fig from '../../components/Fig.astro';
+import Dom from '../../components/Dom.astro';
+import Js from '../../components/Js.astro';
+import JsCh from '../../components/JsCh.astro';
+import Quiz from '../../components/Quiz.astro';
+import Callout from '../../components/Callout.astro';
+
+## The picture
+
+<Fig name="x3-weather" wide caption="Typing waits for a pause, the city name becomes coordinates, the coordinates become a forecast, the answer is cached, and the chart is drawn. Every arrow can be slow or fail, so every step has a state the user can see." />
+
+## What you'll build
+
+1. A search box that suggests matching cities as you type, without sending a request for every key.
+2. Arrow keys and Enter to pick a suggestion, as well as the mouse.
+3. The weather now: temperature, feels-like, a description, humidity and wind.
+4. The next 24 hours as a line chart, and the next 7 days as a row of cards.
+5. °C and °F, a "Use my location" button and a list of recent cities.
+6. Clear states for loading, "no such city" and errors, and a cache so going back to a city is instant.
+
+The data comes from **Open-Meteo**, which has two endpoints we need. Both are free for non-commercial use and send the `Access-Control-Allow-Origin: *` header (station G6), so a page on any site may call them.
+
+| Endpoint | You send | You get |
+|---|---|---|
+| `geocoding-api.open-meteo.com/v1/search` | `name=Dhaka&count=5` | matching places with `latitude`, `longitude`, `country` |
+| `api.open-meteo.com/v1/forecast` | `latitude`, `longitude` and the fields you want | `current`, `hourly` and `daily` values |
+
+Weather is described by a number, the **WMO weather code**: 0 is clear, 1 to 3 are more and more cloud, 45 is fog, 61 to 65 are rain, 71 to 75 snow, 95 a thunderstorm. You'll turn those into words.
+
+## Step 1: the two requests, done properly
+
+Station G6's rules for `fetch` apply: check `res.ok`, because a 404 or 500 doesn't reject the promise, and give every request a **timeout**, because a request that hangs forever leaves the user looking at "Loading…" forever. `AbortSignal.timeout(ms)` makes a signal that aborts the request for you. Build URLs with `URLSearchParams` so a city like "São Paulo" or "Bandar Seri Begawan" is encoded correctly.
+
+<Js title="Step 1: from a city name to a forecast">
+
+```js
+async function getJson(url, { timeout = 8000, signal } = {}) {
+  const signals = [AbortSignal.timeout(timeout), signal].filter(Boolean);
+  const res = await fetch(url, { signal: AbortSignal.any(signals) });   // aborts on either
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+  return res.json();
+}
+
+async function geocode(name) {
+  const params = new URLSearchParams({ name, count: 5, language: "en", format: "json" });
+  const data = await getJson(`https://geocoding-api.open-meteo.com/v1/search?${params}`);
+  return (data.results ?? []).map((p) => ({
+    name: p.name, country: p.country ?? "", region: p.admin1 ?? "",
+    lat: p.latitude, lon: p.longitude,
+  }));
+}
+
+async function forecast({ lat, lon }) {
+  const params = new URLSearchParams({
+    latitude: lat, longitude: lon, timezone: "auto", forecast_days: 7,
+    current: "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+    hourly: "temperature_2m",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+  });
+  return getJson(`https://api.open-meteo.com/v1/forecast?${params}`);
+}
+
+const CODES = { 0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Fog",
+  51: "Drizzle", 53: "Drizzle", 55: "Drizzle", 61: "Rain", 63: "Rain", 65: "Heavy rain",
+  71: "Snow", 73: "Snow", 75: "Heavy snow", 80: "Showers", 81: "Showers", 82: "Heavy showers",
+  95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail" };
+
+try {
+  const places = await geocode("Dhaka");
+  console.log("Places found:", places.map((p) => `${p.name}, ${p.country}`));
+  const place = places[0];
+  const data = await forecast(place);
+  const c = data.current;
+  console.log(`${place.name} now: ${c.temperature_2m}°C, feels like ${c.apparent_temperature}°C, ${CODES[c.weather_code] ?? "code " + c.weather_code}`);
+  console.log("Units the API used:", data.current_units);
+  data.daily.time.slice(0, 3).forEach((day, i) =>
+    console.log(day, `${data.daily.temperature_2m_max[i]}° / ${data.daily.temperature_2m_min[i]}°`, CODES[data.daily.weather_code[i]]));
+  console.log("Hourly values:", data.hourly.time.length, "starting", data.hourly.time[0]);
+  console.log("No such place:", await geocode("Qwxzzyplk"));
+} catch (err) {
+  console.log("Couldn't reach the weather service:", err.name, err.message);
+}
+```
+
+</Js>
+
+Notice the shapes. The geocoder may return no `results` key at all when nothing matches, so `?? []` turns "nothing" into an empty list. The forecast returns **parallel arrays**: `daily.time[2]`, `daily.temperature_2m_max[2]` and `daily.weather_code[2]` all describe the same day. Turning those into one object per day is the first job of the data layer (challenge 1).
+
+<Callout kind="note" title="Keys and other weather APIs">
+Most weather APIs (OpenWeatherMap, WeatherAPI, Tomorrow.io) need an **API key**. A key in front-end code is public: anyone can read it in the browser's dev tools and use your quota. For those services, call them from your own small server or a serverless function (stations N5 and N10) that adds the key, and have the page call your server.
+</Callout>
+
+## Step 2: a search that waits, cancels and remembers
+
+Calling the geocoder on every keystroke would send 5 requests for "Dhaka" and could show the answer for "Dh" after the answer for "Dhaka" if it arrives later. Three tools from earlier stations fix it:
+
+- **Debounce** (station O11): wait until the user stops typing for 300 ms.
+- **Cancel** (station G5): keep the `AbortController` of the request in flight and abort it when a newer search starts. An aborted request rejects with an `AbortError`, which is not an error to show.
+- **Cache**: keep answers in a `Map` keyed by the query, so typing "Dhak", then "Dhaka", then deleting back to "Dhak" asks the server only twice.
+
+The suggestions are a **listbox** (station O10): the input has `role="combobox"`, points at the list with `aria-controls`, and says which option is highlighted with `aria-activedescendant`, so a screen reader announces the option as you arrow through the list while focus stays in the box.
+
+<Dom title="Step 2: a debounced, cancellable, cached city search" height="330" nocheck>
+
+```html
+<label for="q">City</label>
+<div class="combo">
+  <input id="q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sugg" autocomplete="off" placeholder="Type a city, e.g. Lisbon">
+  <ul id="sugg" role="listbox" hidden></ul>
+</div>
+<p id="status" aria-live="polite"></p>
+<p id="chosen"></p>
+<style>
+  body { font: 15px system-ui, sans-serif; }
+  .combo { position: relative; max-width: 360px; }
+  #q { width: 100%; padding: 8px; font: inherit; box-sizing: border-box; }
+  #sugg { position: absolute; left: 0; right: 0; margin: 2px 0 0; padding: 0; list-style: none; background: white; border: 1px solid #ccd; border-radius: 6px; box-shadow: 0 4px 12px #0002; }
+  #sugg li { padding: 6px 10px; cursor: pointer; }
+  #sugg li[aria-selected="true"], #sugg li:hover { background: #e8f0fe; }
+  #sugg small { color: #667; }
+</style>
+```
+
+```js
+const input = document.getElementById("q");
+const list = document.getElementById("sugg");
+const status = document.getElementById("status");
+let results = [], active = -1, timer = null, controller = null, requests = 0;
+const cache = new Map();
+
+async function geocode(name, signal) {
+  const key = name.toLowerCase();
+  if (cache.has(key)) return cache.get(key);
+  const params = new URLSearchParams({ name, count: 6, language: "en", format: "json" });
+  requests++;
+  const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${params}`, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const places = (data.results ?? []).map((p) => ({ name: p.name, region: p.admin1 ?? "", country: p.country ?? "", lat: p.latitude, lon: p.longitude }));
+  cache.set(key, places);
+  return places;
+}
+
+function show(places) {
+  results = places; active = -1;
+  list.replaceChildren(...places.map((p, i) => {
+    const li = document.createElement("li");
+    li.id = "opt-" + i;
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", "false");
+    li.append(p.name + " ");
+    const small = document.createElement("small");
+    small.textContent = [p.region, p.country].filter(Boolean).join(", ");
+    li.append(small);
+    return li;
+  }));
+  list.hidden = places.length === 0;
+  input.setAttribute("aria-expanded", String(!list.hidden));
+  input.removeAttribute("aria-activedescendant");
+}
+
+function highlight(i) {
+  active = (i + results.length) % results.length;           // wrap around both ends
+  [...list.children].forEach((li, n) => li.setAttribute("aria-selected", String(n === active)));
+  input.setAttribute("aria-activedescendant", "opt-" + active);
+}
+
+function choose(i) {
+  const p = results[i];
+  if (!p) return;
+  input.value = p.name;
+  show([]);
+  document.getElementById("chosen").textContent = `Chosen: ${p.name}, ${p.country} (${p.lat.toFixed(2)}, ${p.lon.toFixed(2)})`;
+}
+
+input.addEventListener("input", () => {
+  clearTimeout(timer);
+  const q = input.value.trim();
+  if (q.length < 2) { show([]); status.textContent = ""; return; }
+  timer = setTimeout(async () => {                           // debounce: wait for a pause
+    controller?.abort();                                     // cancel the older search
+    controller = new AbortController();
+    status.textContent = "Searching…";
+    try {
+      const places = await geocode(q, controller.signal);
+      show(places);
+      status.textContent = places.length ? `${places.length} matches · ${requests} requests so far` : `No place called "${q}".`;
+    } catch (err) {
+      if (err.name === "AbortError") return;                 // replaced by a newer search
+      show([]);
+      status.textContent = "Couldn't search right now: " + err.message;
+    }
+  }, 300);
+});
+
+input.addEventListener("keydown", (e) => {
+  if (list.hidden) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); highlight(active + 1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); highlight(active - 1); }
+  else if (e.key === "Enter") { e.preventDefault(); choose(active === -1 ? 0 : active); }
+  else if (e.key === "Escape") show([]);
+});
+list.addEventListener("mousedown", (e) => {                  // mousedown fires before the input blurs
+  const li = e.target.closest("li");
+  if (li) { e.preventDefault(); choose(Number(li.id.slice(4))); }
+});
+input.addEventListener("blur", () => show([]));
+```
+
+</Dom>
+
+Type "lond" slowly, then quickly: the request count only grows when you pause. Delete a letter and type it again and the count stays the same, because the answer came from the cache. Notice the `mousedown` listener: a `click` would fire *after* the input lost focus, and the blur handler would already have hidden the list.
+
+## Step 3: the dashboard
+
+The finished app adds the forecast, a chart and the rest of the features. Its code is organised in layers, the same way bigger apps are:
+
+- **Data**: `getJson`, `geocode` and `forecast` talk to the network and know nothing about the page. A small `cached()` helper keeps each forecast for 10 minutes and shares one request between callers that ask for the same place at the same time.
+- **Shaping**: `toDays()` and `toHours()` turn the API's parallel arrays into plain objects, and do the °C to °F conversion in one place.
+- **View**: `render()` draws the page from one `state` object (`status`, `place`, `data`, `units`), exactly like the to-do app.
+
+If the weather service can't be reached (offline, blocked by a network, or down), the app says so and shows **made-up sample data** clearly labelled as such, so the rest of the page can still be explored.
+
+<Dom title="Build: the weather dashboard" height="640" nocheck>
+
+```html
+<header>
+  <div class="combo">
+    <input id="q" role="combobox" aria-label="City" aria-autocomplete="list" aria-expanded="false" aria-controls="sugg" autocomplete="off" placeholder="Search for a city">
+    <ul id="sugg" role="listbox" hidden></ul>
+  </div>
+  <button id="here" type="button">📍 Use my location</button>
+  <button id="units" type="button" aria-pressed="false">°F</button>
+</header>
+<p id="recent"></p>
+<p id="status" aria-live="polite"></p>
+<main id="out"></main>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 10px; color: #1e293b; }
+  header { display: flex; gap: 6px; flex-wrap: wrap; }
+  .combo { position: relative; flex: 1 1 220px; }
+  #q { width: 100%; padding: 8px; font: inherit; box-sizing: border-box; }
+  button { font: inherit; padding: 6px 10px; }
+  #sugg { position: absolute; z-index: 2; left: 0; right: 0; margin: 2px 0 0; padding: 0; list-style: none; background: white; border: 1px solid #ccd; border-radius: 6px; box-shadow: 0 4px 12px #0002; }
+  #sugg li { padding: 6px 10px; cursor: pointer; }
+  #sugg li[aria-selected="true"], #sugg li:hover { background: #e8f0fe; }
+  #recent button { padding: 2px 8px; margin-right: 4px; border-radius: 12px; border: 1px solid #ccd; background: #f8fafc; }
+  .now { display: flex; align-items: center; gap: 16px; }
+  .big { font-size: 48px; font-weight: 600; }
+  .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; font-size: 13px; }
+  .days div { background: #f1f5f9; border-radius: 6px; padding: 6px 2px; }
+  .sample { background: #fef3c7; padding: 4px 8px; border-radius: 4px; }
+  canvas { width: 100%; height: 160px; display: block; }
+  small { color: #64748b; }
+</style>
+```
+
+```js
+// ===================== data layer: network only =====================
+async function getJson(url, signal) {
+  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+async function geocode(name, signal) {
+  const params = new URLSearchParams({ name, count: 6, language: "en", format: "json" });
+  const data = await getJson(`https://geocoding-api.open-meteo.com/v1/search?${params}`, signal);
+  return (data.results ?? []).map((p) => ({ name: p.name, region: p.admin1 ?? "", country: p.country ?? "", lat: p.latitude, lon: p.longitude }));
+}
+function forecast({ lat, lon }) {
+  const params = new URLSearchParams({
+    latitude: lat.toFixed(3), longitude: lon.toFixed(3), timezone: "auto", forecast_days: 7,
+    current: "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+    hourly: "temperature_2m",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+  });
+  return getJson(`https://api.open-meteo.com/v1/forecast?${params}`);
+}
+
+// Cache answers for ttl ms, and share one request between simultaneous callers.
+function cached(fn, ttl) {
+  const store = new Map();
+  return (key, ...args) => {
+    const hit = store.get(key);
+    if (hit && Date.now() - hit.at < ttl) return hit.promise;
+    const promise = fn(...args);
+    store.set(key, { at: Date.now(), promise });
+    promise.catch(() => store.delete(key));            // never cache a failure
+    return promise;
+  };
+}
+const getForecast = cached(forecast, 10 * 60 * 1000);
+
+// Made-up data in the API's own shape, for when the service can't be reached.
+function sampleForecast(place) {
+  const start = new Date(); start.setMinutes(0, 0, 0);
+  const base = Math.round(28 - Math.abs(place.lat) * 0.35);      // warmer near the equator
+  const hours = Array.from({ length: 168 }, (_, i) => new Date(start.getTime() + i * 3600e3));
+  const temp = hours.map((d, i) => +(base + 5 * Math.sin(((d.getHours() - 9) / 24) * 2 * Math.PI) + Math.sin(i / 17)).toFixed(1));
+  const days = Array.from({ length: 7 }, (_, d) => temp.slice(d * 24, d * 24 + 24));
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return {
+    sample: true,
+    utc_offset_seconds: -start.getTimezoneOffset() * 60,      // these times are in the browser's own zone
+    current: { temperature_2m: temp[0], apparent_temperature: temp[0] + 1, relative_humidity_2m: 64, weather_code: 2, wind_speed_10m: 11 },
+    hourly: { time: hours.map((d) => iso(d) + "T" + String(d.getHours()).padStart(2, "0") + ":00"), temperature_2m: temp },
+    daily: {
+      time: days.map((_, d) => iso(new Date(start.getTime() + d * 864e5))),
+      weather_code: [2, 3, 61, 1, 0, 80, 2],
+      temperature_2m_max: days.map((t) => Math.max(...t)),
+      temperature_2m_min: days.map((t) => Math.min(...t)),
+      precipitation_probability_max: [10, 25, 80, 5, 0, 60, 20],
+    },
+  };
+}
+
+// ===================== shaping: API arrays → objects =====================
+const CODES = { 0: ["Clear", "☀️"], 1: ["Mostly clear", "🌤️"], 2: ["Partly cloudy", "⛅"], 3: ["Overcast", "☁️"], 45: ["Fog", "🌫️"], 48: ["Fog", "🌫️"],
+  51: ["Drizzle", "🌦️"], 53: ["Drizzle", "🌦️"], 55: ["Drizzle", "🌦️"], 61: ["Rain", "🌧️"], 63: ["Rain", "🌧️"], 65: ["Heavy rain", "🌧️"],
+  71: ["Snow", "🌨️"], 73: ["Snow", "🌨️"], 75: ["Heavy snow", "❄️"], 80: ["Showers", "🌦️"], 81: ["Showers", "🌧️"], 82: ["Heavy showers", "⛈️"],
+  95: ["Thunderstorm", "⛈️"], 96: ["Thunderstorm, hail", "⛈️"], 99: ["Thunderstorm, hail", "⛈️"] };
+const describe = (code) => CODES[code] ?? ["Unknown", "❔"];
+const temp = (c, units) => Math.round(units === "F" ? c * 9 / 5 + 32 : c);
+
+function toDays(daily, units) {
+  return daily.time.map((date, i) => ({
+    day: i === 0 ? "Today" : new Date(date + "T12:00").toLocaleDateString(undefined, { weekday: "short" }),
+    max: temp(daily.temperature_2m_max[i], units),
+    min: temp(daily.temperature_2m_min[i], units),
+    rain: daily.precipitation_probability_max?.[i] ?? 0,
+    code: daily.weather_code[i],
+  }));
+}
+function toHours(hourly, units, offsetSeconds, count = 24) {
+  // The API's hours are the place's local time, starting at midnight today.
+  // Work out the current hour there, and start from it.
+  const nowKey = new Date(Date.now() + offsetSeconds * 1000).toISOString().slice(0, 13);
+  let from = hourly.time.findIndex((t) => t.slice(0, 13) >= nowKey);
+  if (from < 0) from = 0;
+  return hourly.time.slice(from, from + count).map((t, i) => ({ hour: Number(t.slice(11, 13)), temp: temp(hourly.temperature_2m[from + i], units) }));
+}
+
+// ===================== the chart =====================
+function niceTicks(min, max, count = 4) {
+  if (min === max) return [min];
+  const raw = (max - min) / count, mag = 10 ** Math.floor(Math.log10(raw)), r = raw / mag;
+  const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * mag;
+  const ticks = [];
+  for (let v = Math.floor(min / step) * step; v <= Math.ceil(max / step) * step + step / 2; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+function drawChart(canvas, hours, units) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const ticks = niceTicks(Math.min(...hours.map((h) => h.temp)), Math.max(...hours.map((h) => h.temp)));
+  const lo = ticks[0], hi = ticks.at(-1), left = 34, right = W - 8, top = 10, bottom = H - 22;
+  const x = (i) => left + (i / (hours.length - 1)) * (right - left);
+  const y = (t) => bottom - ((t - lo) / (hi - lo || 1)) * (bottom - top);
+  ctx.font = "11px system-ui"; ctx.fillStyle = "#64748b"; ctx.strokeStyle = "#e2e8f0";
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const t of ticks) { ctx.beginPath(); ctx.moveTo(left, y(t)); ctx.lineTo(right, y(t)); ctx.stroke(); ctx.fillText(t + "°", left - 4, y(t)); }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  hours.forEach((h, i) => { if (i % 3 === 0) ctx.fillText(String(h.hour).padStart(2, "0"), x(i), bottom + 6); });
+  const grad = ctx.createLinearGradient(0, top, 0, bottom);
+  grad.addColorStop(0, "#f9731655"); grad.addColorStop(1, "#f9731600");
+  ctx.beginPath(); hours.forEach((h, i) => (i ? ctx.lineTo(x(i), y(h.temp)) : ctx.moveTo(x(i), y(h.temp))));
+  ctx.strokeStyle = "#f97316"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.lineTo(right, bottom); ctx.lineTo(left, bottom); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+  canvas.setAttribute("aria-label", `Temperature for the next 24 hours, from ${Math.min(...hours.map((h) => h.temp))}° to ${Math.max(...hours.map((h) => h.temp))}°${units}`);
+}
+
+// ===================== state and view =====================
+const store = (() => {
+  try { localStorage.setItem("probe", "1"); localStorage.removeItem("probe"); return localStorage; }
+  catch { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; }
+})();
+const state = {
+  status: "idle", error: "", place: null, data: null,
+  units: store.getItem("wx-units") || "C",
+  recent: JSON.parse(store.getItem("wx-recent") || "[]"),
+};
+const $ = (s) => document.querySelector(s);
+
+function render() {
+  $("#units").textContent = state.units === "C" ? "Show °F" : "Show °C";
+  $("#units").setAttribute("aria-pressed", String(state.units === "F"));
+  $("#recent").replaceChildren(...(state.recent.length ? ["Recent: "] : []), ...state.recent.map((p, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.i = i; b.textContent = p.name; return b;
+  }));
+  $("#status").textContent =
+    state.status === "loading" ? `Loading the weather for ${state.place.name}…` :
+    state.status === "error" ? state.error :
+    state.status === "idle" ? "Search for a city, or use your location." : "";
+  const out = $("#out");
+  if (!state.data) { out.replaceChildren(); return; }
+
+  const { current: c, daily, hourly, sample } = state.data, u = state.units;
+  const [label, icon] = describe(c.weather_code);
+  out.innerHTML = `
+    ${sample ? `<p class="sample">Sample data: the weather service couldn't be reached, so these numbers are made up.</p>` : ""}
+    <h2 id="where"></h2>
+    <div class="now">
+      <div class="big">${icon} ${temp(c.temperature_2m, u)}°${u}</div>
+      <div>${label}<br><small>Feels like ${temp(c.apparent_temperature, u)}° · Humidity ${c.relative_humidity_2m}% · Wind ${Math.round(c.wind_speed_10m)} km/h</small></div>
+    </div>
+    <h3>Next 24 hours</h3>
+    <canvas id="chart" role="img"></canvas>
+    <h3>This week</h3>
+    <div class="days">${toDays(daily, u).map((d) => `<div><b>${d.day}</b><br>${describe(d.code)[1]}<br>${d.max}° <small>${d.min}°</small><br><small>💧${d.rain}%</small></div>`).join("")}</div>`;
+  $("#where").textContent = [state.place.name, state.place.country].filter(Boolean).join(", ");   // user-supplied text: textContent
+  drawChart($("#chart"), toHours(hourly, u, state.data.utc_offset_seconds ?? 0), u);
+}
+
+let loadId = 0;
+async function load(place) {
+  const id = ++loadId;                                        // ignore answers for an older place
+  Object.assign(state, { status: "loading", place, data: null });
+  state.recent = [place, ...state.recent.filter((p) => p.name !== place.name)].slice(0, 5);
+  store.setItem("wx-recent", JSON.stringify(state.recent));
+  render();
+  let data;
+  try { data = await getForecast(`${place.lat.toFixed(2)},${place.lon.toFixed(2)}`, place); }
+  catch { data = sampleForecast(place); }
+  if (id !== loadId) return;
+  Object.assign(state, { status: "done", data });
+  render();
+}
+
+// ===================== the search box (step 2, condensed) =====================
+const input = $("#q"), list = $("#sugg");
+let results = [], active = -1, timer, controller;
+function show(places) {
+  results = places; active = -1;
+  list.replaceChildren(...places.map((p, i) => {
+    const li = document.createElement("li");
+    Object.assign(li, { id: "opt-" + i, textContent: [p.name, p.region, p.country].filter(Boolean).join(", ") });
+    li.setAttribute("role", "option"); li.setAttribute("aria-selected", "false");
+    return li;
+  }));
+  list.hidden = !places.length;
+  input.setAttribute("aria-expanded", String(!!places.length));
+  input.removeAttribute("aria-activedescendant");
+}
+function highlight(i) {
+  active = (i + results.length) % results.length;
+  [...list.children].forEach((li, n) => li.setAttribute("aria-selected", String(n === active)));
+  input.setAttribute("aria-activedescendant", "opt-" + active);
+}
+function choose(i) { const p = results[i]; if (!p) return; input.value = ""; show([]); load(p); }
+
+input.addEventListener("input", () => {
+  clearTimeout(timer);
+  const q = input.value.trim();
+  if (q.length < 2) return show([]);
+  timer = setTimeout(async () => {
+    controller?.abort(); controller = new AbortController();
+    try {
+      const places = await geocode(q, controller.signal);
+      show(places);
+      if (!places.length) { state.status = "error"; state.error = `No place called "${q}".`; render(); }
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      show([]); state.status = "error"; state.error = "Search isn't available right now (" + err.message + ").";
+      if (!state.data) render(); else $("#status").textContent = state.error;
+    }
+  }, 300);
+});
+input.addEventListener("keydown", (e) => {
+  if (list.hidden) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); highlight(active + 1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); highlight(active - 1); }
+  else if (e.key === "Enter") { e.preventDefault(); choose(Math.max(active, 0)); }
+  else if (e.key === "Escape") show([]);
+});
+list.addEventListener("mousedown", (e) => { const li = e.target.closest("li"); if (li) { e.preventDefault(); choose(Number(li.id.slice(4))); } });
+input.addEventListener("blur", () => show([]));
+
+// ===================== the other controls =====================
+$("#units").addEventListener("click", () => {
+  state.units = state.units === "C" ? "F" : "C";
+  store.setItem("wx-units", state.units);
+  render();                                                   // no new request: convert what we have
+});
+$("#recent").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) load(state.recent[b.dataset.i]); });
+$("#here").addEventListener("click", () => {
+  if (!navigator.geolocation) { state.status = "error"; state.error = "This browser can't share its location."; return render(); }
+  $("#status").textContent = "Asking for your location…";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => load({ name: "Your location", country: "", lat: pos.coords.latitude, lon: pos.coords.longitude }),
+    (err) => { state.status = "error"; state.error = `Location isn't available here (${err.message || "permission denied"}). Search for a city instead.`; render(); },
+    { timeout: 10000, maximumAge: 10 * 60 * 1000 },
+  );
+});
+
+render();
+if (state.recent[0]) load(state.recent[0]);
+else load({ name: "Dhaka", country: "Bangladesh", lat: 23.7104, lon: 90.4074 });   // something to look at straight away
+```
+
+</Dom>
+
+"Use my location" may say location isn't available: the lab's frame isn't allowed to ask, which is also what happens on a real site when the user says no. Your page must always offer another way, here the search box. In your own copy of the app it will ask for permission.
+
+Some details worth stealing:
+
+- **`loadId`** does for a plain function what the `ignore` flag did in a React effect (station S3): if you pick Paris and then Tokyo quickly, Paris's late answer is thrown away.
+- **Switching units doesn't refetch.** The data is kept in the API's units and converted while rendering, so one request serves both.
+- **The city name goes in with `textContent`**, even though it comes from a weather service and not straight from the user. Treat every outside string as untrusted.
+- **The chart has a text alternative**: `role="img"` and an `aria-label` that says the range, because a canvas is just pixels to a screen reader.
+
+<Callout kind="deep" title="Libraries for the real thing">
+For charts, **Chart.js** and **uPlot** draw this kind of line chart in a few lines with tooltips and resizing; **D3** gives you full control. For data fetching in frameworks, **TanStack Query** does the caching, deduplication and refetch-on-focus you built by hand here.
+</Callout>
+
+## Challenges
+
+<JsCh ask="Write `toDays(daily)` that turns Open-Meteo's parallel arrays into one string per day: `&quot;Thu 24: 31° / 22°, Clear&quot;`. The weekday comes from the date (read it as UTC, so use `getUTCDay()` with the `DAYS` array), the day of the month has no leading zero, temperatures are rounded to whole degrees, and the description comes from `LABELS`, or `&quot;Unknown&quot;` for a code that isn't there.">
+
+```js
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LABELS = { 0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 61: "Rain", 95: "Thunderstorm" };
+
+function toDays(daily) {
+  // daily.time[i], daily.temperature_2m_max[i], daily.temperature_2m_min[i] and daily.weather_code[i]
+  // all describe day i.
+  return [];
+}
+```
+
+```js
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LABELS = { 0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 61: "Rain", 95: "Thunderstorm" };
+
+function toDays(daily) {
+  return daily.time.map((date, i) => {
+    const d = new Date(date + "T00:00:00Z");
+    const max = Math.round(daily.temperature_2m_max[i]);
+    const min = Math.round(daily.temperature_2m_min[i]);
+    const label = LABELS[daily.weather_code[i]] ?? "Unknown";
+    return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()}: ${max}° / ${min}°, ${label}`;
+  });
+}
+```
+
+```js
+return [
+  toDays({ time: ["2026-12-23", "2026-12-24", "2027-01-01"], temperature_2m_max: [26.4, 30.6, 18.5], temperature_2m_min: [14.5, 21.2, 9.49], weather_code: [0, 61, 45] }),
+  toDays({ time: ["2026-03-01"], temperature_2m_max: [-0.4], temperature_2m_min: [-7.6], weather_code: [95] }),
+  toDays({ time: [], temperature_2m_max: [], temperature_2m_min: [], weather_code: [] }),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `niceTicks(min, max, count = 5)` for a chart's axis. Divide the range by `count`, then round that step up to a &quot;nice&quot; number: 1, 2 or 5 times a power of ten (so 2.5 becomes 5, 0.13 becomes 0.2, 14 becomes 20). Return every multiple of the step from the one at or below `min` to the one at or above `max`. Round each tick with `+v.toFixed(10)` so you return `0.6`, not `0.6000000000000001`. If `min` equals `max`, return `[min]`.">
+
+```js
+function niceTicks(min, max, count = 5) {
+  const step = (max - min) / count;     // not nice yet
+  const ticks = [];
+  for (let v = min; v <= max; v += step) ticks.push(v);
+  return ticks;
+}
+```
+
+```js
+function niceTicks(min, max, count = 5) {
+  if (min === max) return [min];
+  const raw = (max - min) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const r = raw / mag;
+  const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * mag;
+  const first = Math.floor(min / step), last = Math.ceil(max / step);
+  const ticks = [];
+  for (let i = first; i <= last; i++) ticks.push(+(i * step).toFixed(10));
+  return ticks;
+}
+```
+
+```js
+return [
+  niceTicks(21.3, 33.8),
+  niceTicks(0, 1),
+  niceTicks(-3, 4),
+  niceTicks(0, 70, 4),
+  niceTicks(12, 12),
+  niceTicks(1003, 1021),
+];
+```
+
+</JsCh>
+
+<JsCh ask="Write `cached(fn, ttl, now = Date.now)`. It returns `get(key)`, which calls the async function `fn(key)` and remembers its promise for `ttl` milliseconds (use `now()` for the time). While a call for a key is still running, more `get(key)` calls must share the same promise instead of calling `fn` again. A promise that rejects must be forgotten, so the next `get` tries again.">
+
+```js
+function cached(fn, ttl, now = Date.now) {
+  return (key) => fn(key);      // no caching yet: every call goes to the server
+}
+```
+
+```js
+function cached(fn, ttl, now = Date.now) {
+  const store = new Map();
+  return (key) => {
+    const hit = store.get(key);
+    if (hit && now() - hit.at < ttl) return hit.promise;
+    const promise = fn(key);
+    store.set(key, { at: now(), promise });
+    promise.catch(() => { if (store.get(key)?.promise === promise) store.delete(key); });
+    return promise;
+  };
+}
+```
+
+```js
+let clock = 0, calls = [];
+const slow = (key) => new Promise((resolve, reject) => {
+  calls.push(key);
+  setTimeout(() => (key === "bad" ? reject(new Error("no")) : resolve(key.toUpperCase() + calls.length)), 20);
+});
+const get = cached(slow, 1000, () => clock);
+const out = [];
+out.push(await Promise.all([get("dhaka"), get("dhaka"), get("oslo")]));   // shared while running
+clock = 500;  out.push(await get("dhaka"));                               // still fresh
+clock = 1500; out.push(await get("dhaka"));                               // expired: new call
+out.push(await get("bad").catch((e) => "failed: " + e.message));
+out.push(await get("bad").catch((e) => "failed again: " + e.message));     // the failure wasn't kept
+out.push(calls.join(","));
+return out;
+```
+
+</JsCh>
+
+## Check yourself
+
+<Quiz q={[
+  ["A fetch to an API returns status 500. What does the promise from fetch do?", ["Rejects", "Resolves; you must check res.ok yourself", "Retries", "Never settles"], 1, "fetch only rejects when no response arrives at all."],
+  ["Why debounce the search box?", ["To make typing faster", "So a request goes out only when the user pauses, not for every key", "Browsers require it", "To cache answers"], 1, "Five keys, one request."],
+  ["A newer search starts while an older request is still running. What should happen to the older one?", ["Nothing", "Abort it, and treat the AbortError as normal rather than as a failure", "Show both answers", "Retry it"], 1, "Otherwise its late answer can overwrite the newer one."],
+  ["Why not put an API key for a paid weather service in the page's JavaScript?", ["It slows the page", "Anyone can read it in the browser and use your quota", "Keys only work in Node", "CORS forbids it"], 1, "Keep secrets on a server you control."],
+  ["The user switches from °C to °F. What does this app do?", ["Fetches everything again", "Converts the data it already has while rendering", "Reloads the page", "Asks the user to search again"], 1, "Keep data in one unit and convert at the edge."],
+]} />
+
+## Exercises
+
+### 1. Ship it with a key-holding proxy
+Swap Open-Meteo for a service that needs a key (OpenWeatherMap's free tier, for example). Write a tiny Express server or serverless function that adds the key and forwards the request, deploy it, and point the dashboard at it. Make sure the key never appears in the page's source.
+
+### 2. Make it work offline
+Add a service worker (station S6) that caches the app's files, and keep the last forecast for each recent city in `localStorage` or IndexedDB. Offline, show the saved forecast with "Last updated at 14:20" instead of the sample data.
+
+### 3. More on the chart
+Show a tooltip with the exact temperature when the pointer is over the chart, draw the chance of rain as bars under the line, and redraw the chart when the window is resized (a `ResizeObserver` on the canvas).
