@@ -1,8 +1,11 @@
 ---
 // Layout for every lesson. Each lesson is an .mdx file in src/pages/lessons/ whose frontmatter
-// sets: title, track (line id), module (station id), meta, lede.
+// sets: title, track (line id), module (station id), meta, lede. Its "Watch alongside" video comes from src/data/videos/.
 import Base from './Base.astro';
 import { T, LEVELS, ALL, label } from '../data/curriculum.js';
+import Video from '../components/Video.astro';
+const vfiles = import.meta.glob('../data/videos/*.js', { eager: true });
+const WATCH = Object.assign({}, ...Object.values(vfiles).map((m) => m.LESSONS));
 const { frontmatter: f } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 const ready = ALL.filter((m) => m.lesson);
@@ -13,6 +16,7 @@ const line = T.find((t) => t.id === f.track);
 const mod = line.mods.find((m) => m[0] === f.module);
 const [lvName] = LEVELS[mod[2]];
 const stops = line.mods.map((m) => ALL.find((a) => a.id === m[0]));
+const watch = WATCH[f.module];
 ---
 <Base title={`${f.title} · The Loop`} description={f.lede}>
   <article class={`lesson ln-${f.track}`} style={`--lc:var(--${f.track})`}>
@@ -37,6 +41,15 @@ const stops = line.mods.map((m) => ALL.find((a) => a.id === m[0]));
       <p class="lede">{f.lede}</p>
     </div></div>
     <div class="wrap lbody">
+      {watch && (
+        <aside class={`watch${watch.more ? ' two' : ''}`} aria-label="Video to watch alongside this lesson">
+          <p class="kicker">Watch alongside</p>
+          <div class="watch-g">
+            <Video id={watch.video} note={watch.note} />
+            {watch.more && watch.more.map((id) => <Video id={id} />)}
+          </div>
+        </aside>
+      )}
       <div class="prose"><slot /></div>
       <div class="lfoot">
         <button class="done big" type="button" data-m={f.module} data-off="Mark this station visited" data-on="Station visited ✓" aria-pressed="false">Mark this station visited</button>

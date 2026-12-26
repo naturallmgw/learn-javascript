@@ -121,3 +121,19 @@ if ($('.js-lab, .js-ch')) import('./labs.js');
 if ($('.dom-lab, .dom-ch')) import('./domlab.js');
 if ($('.ts-lab, .ts-ch')) import('./tslab.js');
 if ($('.node-lab, .node-ch')) import('./nodelab.js');
+
+// ---- YouTube: load the player only when the reader presses play ----
+$$('.video[data-yt]').forEach((v) => {
+  const btn = $('.yt-face', v);
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    const f = document.createElement('iframe');
+    f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(v.dataset.yt) + '?autoplay=1&rel=0';
+    f.title = btn.getAttribute('aria-label').replace(/^Play the video: /, '');
+    f.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    f.allowFullscreen = true;
+    btn.replaceWith(f);
+    f.focus();
+  });
+});
